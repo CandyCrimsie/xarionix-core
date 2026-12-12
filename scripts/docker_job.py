@@ -263,7 +263,7 @@ def inner(job: str) -> None:
                         "--junitxml=reports/integration.xml",
                     ],
                     capture=False,
-                    timeout=1800,
+                    timeout=45 * 60,
                 )
             case "secrets":
                 ci.secrets_check()
@@ -381,7 +381,7 @@ def run_job(job: str) -> None:
         log("Source/history transferred; ignored configuration and clone credentials excluded")
         command(["docker", "start", name])
         try:
-            wait_for_controller(name, job)
+            wait_for_controller(name, job, timeout=(50 if job == "integration" else 40) * 60)
         finally:
             # Preserve reports even when wait/inspect fail, not only for failed tests.
             for folder, allowed in (("reports", REPORTS), ("dist", DIST if job == "build" else set())):

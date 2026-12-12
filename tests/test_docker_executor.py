@@ -368,6 +368,7 @@ def test_inner_dispatch_keeps_real_checks_including_scan_of_final_image(tmp_path
         else:
             assert arguments[1:3] == ["-m", "pytest"]
             assert "--basetemp=.ci-tmp/pytest" in arguments
+            assert kwargs == {"capture": False, "timeout": 45 * 60}
             calls.append("pytest")
 
     monkeypatch.setattr(job, "command", command)

@@ -107,7 +107,8 @@ integration:managed-stack:
   extends: .docker
   stage: integration
   rules: *full_rules
-  timeout: 30 minutes
+  # Include the cold toolbox build and leave time to copy reports after the controller exits.
+  timeout: 60 minutes
   variables:
     XARIONIX_RUN_DOCKER_TESTS: "1"
   script:
