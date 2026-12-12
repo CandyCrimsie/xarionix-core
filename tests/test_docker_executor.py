@@ -355,7 +355,14 @@ def test_inner_dispatch_keeps_real_checks_including_scan_of_final_image(tmp_path
     def command(arguments, **kwargs):
         assert arguments[0] == job.sys.executable
         if arguments[1:3] == ["-m", "pip"]:
-            assert arguments[3:] == ["install", "--no-deps", "--editable", "."]
+            assert arguments[3:] == [
+                "install",
+                "--no-deps",
+                "--no-build-isolation",
+                "--no-index",
+                "--editable",
+                ".",
+            ]
             assert kwargs == {"capture": False, "timeout": 120}
             calls.append("install-project")
         else:

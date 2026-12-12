@@ -311,10 +311,13 @@ tests/integration/test_docker_controller.py -vv` — **4 passed** на Docker De
 а не к новому прогону. Commit/push и изменения серверного Runner не выполнялись.
 
 Перед сбором integration-тестов controller устанавливает **текущий переданный checkout**:
-`python -m pip install --no-deps --editable .`. Toolbox содержит только locked dependencies,
-а не метаданные самого `xarionix-core`; без этого `app.version` не может получить версию
-через `importlib.metadata` и pytest завершается с `PackageNotFoundError` до запуска стека
-(job 153). Runtime-зависимости не обновляются; build backend закреплён в `pyproject.toml`.
+`python -m pip install --no-deps --no-build-isolation --no-index --editable .`.
+Это создаёт метаданные `xarionix-core`, из которых `app.version` читает версию через
+`importlib.metadata`. Hatchling, зависимости backend и поддержка editable-установки входят
+в `requirements-dev.lock` и заранее устанавливаются в toolbox. При установке checkout
+pip использует готовое окружение и обходится без повторного доступа к PyPI. В job №345
+загрузка зависимостей для изолированной сборки превысила лимит 120 секунд до запуска pytest.
+Python jobs, native E2E и `make install-dev` используют такой же порядок.
 Ошибка установки блокирует тесты и сохраняет штатный cleanup. Версия не подменяется
 fallback-значением. Локальный `make install-dev` и `.python` jobs уже выполняют такую установку.
 После отправки исправления нужен pipeline нового commit SHA: retry job старого commit

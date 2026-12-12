@@ -27,7 +27,7 @@ default:
     - apt-get update && apt-get install --no-install-recommends -y git
     - python3 -m venv .venv
     - .venv/bin/python -m pip install -r requirements-dev.lock
-    - .venv/bin/python -m pip install --no-deps -e .
+    - .venv/bin/python -m pip install --no-deps --no-build-isolation --no-index -e .
 
 # Existing group Docker executor, same as ERP/Web. Only this pinned rootless
 # SERVICE is allowed privileged mode in config.toml; job containers are not.
@@ -82,7 +82,7 @@ test:sdk-wheel:
   extends: .python
   stage: test
   script:
-    - .venv/bin/python -m pip wheel --no-deps sdk/python --wheel-dir dist/sdk
+    - .venv/bin/python -m pip wheel --no-deps --no-build-isolation --no-index sdk/python --wheel-dir dist/sdk
     - .venv/bin/python -I scripts/sdk_wheel_smoke.py dist/sdk/xarionix_sdk-0.1.0-py3-none-any.whl
 
 test:unit:
@@ -183,7 +183,7 @@ integration:runtime-e2e:
     - test -n "$XARIONIX_RUNTIME_ENGINE_SOCKET" || { echo "Configure the dedicated native rootless runtime socket on this runner"; exit 1; }
     - python3 -m venv .venv
     - .venv/bin/python -m pip install -r requirements-dev.lock
-    - .venv/bin/python -m pip install --no-deps -e .
+    - .venv/bin/python -m pip install --no-deps --no-build-isolation --no-index -e .
     - mkdir -p .ci-tmp
     - .venv/bin/python -m pytest tests/integration/test_runtime_e2e.py -vv -s --basetemp=".ci-tmp/native-${CI_JOB_ID:?}" --junitxml=reports/runtime-e2e.xml
   after_script: &native_pytest_cleanup
@@ -228,7 +228,7 @@ module-gateway:runtime-e2e:
     - test -n "$XARIONIX_RUNTIME_ENGINE_SOCKET" || { echo "Native rootless gateway E2E requires the dedicated runtime socket and real cgroup delegation"; exit 1; }
     - python3 -m venv .venv
     - .venv/bin/python -m pip install -r requirements-dev.lock
-    - .venv/bin/python -m pip install --no-deps -e .
+    - .venv/bin/python -m pip install --no-deps --no-build-isolation --no-index -e .
     - mkdir -p .ci-tmp
     - .venv/bin/python -m pytest tests/integration/test_module_gateway_e2e.py -vv --basetemp=".ci-tmp/native-${CI_JOB_ID:?}" --junitxml=reports/gateway-e2e.xml
   after_script: *native_pytest_cleanup
@@ -254,7 +254,7 @@ module-storage:runtime-e2e:
     - test -n "$XARIONIX_RUNTIME_ENGINE_SOCKET" || { echo "Stateful E2E requires the dedicated native rootless runtime socket with cgroup v2 delegation"; exit 1; }
     - python3 -m venv .venv
     - .venv/bin/python -m pip install -r requirements-dev.lock
-    - .venv/bin/python -m pip install --no-deps -e .
+    - .venv/bin/python -m pip install --no-deps --no-build-isolation --no-index -e .
     - mkdir -p .ci-tmp
     - .venv/bin/python -m pytest tests/integration/test_stateful_runtime_e2e.py -vv --basetemp=".ci-tmp/native-${CI_JOB_ID:?}" --junitxml=reports/stateful-e2e.xml
   after_script: *native_pytest_cleanup

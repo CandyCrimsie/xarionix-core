@@ -8,7 +8,7 @@ DEV_COMPOSE = docker compose --env-file .env.dev -f compose.dev.yaml
 install-dev:
 	$(PYTHON) -m venv .venv
 	.venv/bin/python -m pip install -r requirements-dev.lock
-	.venv/bin/python -m pip install --no-deps -e .
+	.venv/bin/python -m pip install --no-deps --no-build-isolation --no-index -e .
 validate:
 	.venv/bin/python -m scripts.validate
 lint:

@@ -230,12 +230,21 @@ def inner(job: str) -> None:
 
                 check(nginx=True)
             case "integration":
-                # The toolbox contains locked dependencies, not this checkout's distribution.
-                # Install after source transfer so importlib.metadata sees the current project
-                # (including app.version), just like make install-dev and the Python CI jobs.
-                log("Installing current Core checkout into the CI test environment (without dependencies)")
+                # The toolbox already has the locked build backend. Install after source transfer
+                # so importlib.metadata sees the current project without reaching PyPI again.
+                log("Installing current Core checkout offline with the locked build backend")
                 command(
-                    [sys.executable, "-m", "pip", "install", "--no-deps", "--editable", "."],
+                    [
+                        sys.executable,
+                        "-m",
+                        "pip",
+                        "install",
+                        "--no-deps",
+                        "--no-build-isolation",
+                        "--no-index",
+                        "--editable",
+                        ".",
+                    ],
                     capture=False,
                     timeout=120,
                 )
