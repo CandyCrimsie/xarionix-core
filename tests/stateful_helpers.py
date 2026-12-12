@@ -13,18 +13,22 @@ from runtime_helpers import runtime_package
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def stateful_package(folder, *, platform, publisher, version="1.1.0", schema=1, key=None):
+def stateful_package(folder, *, platform, publisher, version="1.1.0", schema=1, key=None, backend="sqlite"):
     folder.mkdir(parents=True)
     context = folder / "build"
     sdk = context / "sdk/python/src/xarionix_sdk"
     shutil.copytree(
         ROOT / "sdk/python/src/xarionix_sdk", sdk, ignore=shutil.ignore_patterns("__pycache__", "*.pyc")
     )
-    app = context / "examples/modules/hello-business-stateful"
+    example = "hello-business-postgresql" if backend == "postgresql" else "hello-business-stateful"
+    namespace = "hello_pg" if backend == "postgresql" else "hello"
+    app = context / "examples/modules" / example
     app.mkdir(parents=True)
     for name in ("Dockerfile", "hello.py"):
-        shutil.copyfile(ROOT / "examples/modules/hello-business-stateful" / name, app / name)
-    manifest = json.loads((ROOT / "examples/modules/hello-business-stateful/manifest.json").read_text())
+        shutil.copyfile(ROOT / "examples/modules" / example / name, app / name)
+    if backend == "postgresql":
+        shutil.copyfile(ROOT / "examples/modules" / example / "migrate.py", app / "migrate.py")
+    manifest = json.loads((ROOT / "examples/modules" / example / "manifest.json").read_text())
     manifest["module"]["version"], manifest["publisher"]["id"] = version, publisher
     (app / "manifest.json").write_text(json.dumps(manifest))
     environment = {k: os.environ[k] for k in ("PATH", "LANG") if k in os.environ}
@@ -89,7 +93,7 @@ def stateful_package(folder, *, platform, publisher, version="1.1.0", schema=1, 
         source=archive,
         transform=metadata,
         module=manifest["module"]["id"],
-        namespace="hello",
+        namespace=namespace,
         publisher=publisher,
         version=version,
         key=key,
@@ -101,5 +105,6 @@ def stateful_package(folder, *, platform, publisher, version="1.1.0", schema=1, 
         "report": report,
         "contract": contract,
         "manifest": manifest,
-        "namespace": "hello",
+        "namespace": namespace,
+        "backend": backend,
     }

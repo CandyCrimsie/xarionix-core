@@ -243,6 +243,8 @@ def trivy(image: str, report: str = "trivy-image.json") -> None:
         "trivy-gateway-agent.json",
         "trivy-business-runtime.json",
         "trivy-stateful-runtime.json",
+        "trivy-postgresql-runtime.json",
+        "trivy-postgresql-policy.json",
     }:
         raise ValueError("Unsupported image security report")
     reports = ROOT / "reports"

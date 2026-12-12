@@ -26,6 +26,9 @@ class Config(BaseSettings):
     engine_socket: Path
     engine_id: str = Field(pattern=r"^[A-Za-z0-9:-]{8,120}$")
     storage_root: Path
+    postgres_image: str | None = Field(
+        default=None, pattern=r"^(?:[a-z0-9][a-z0-9._:/-]*@)?sha256:[0-9a-f]{64}$"
+    )
     isolated_http: bool = False
     test_oidc_transport: str | None = None
 

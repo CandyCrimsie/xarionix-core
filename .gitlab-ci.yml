@@ -161,7 +161,7 @@ security:runtime-images:
   artifacts:
     when: always
     expire_in: 7 days
-    paths: [reports/trivy-agent.json, reports/trivy-runtime.json, reports/trivy-gateway-agent.json, reports/trivy-business-runtime.json, reports/trivy-stateful-runtime.json]
+    paths: [reports/trivy-agent.json, reports/trivy-runtime.json, reports/trivy-gateway-agent.json, reports/trivy-business-runtime.json, reports/trivy-stateful-runtime.json, reports/trivy-postgresql-runtime.json, reports/trivy-postgresql-policy.json]
 
 # Native Linux shell executor, dedicated unprivileged account, TWO separate
 # rootless daemons. Never bind a VM/system Docker socket into a Docker job.

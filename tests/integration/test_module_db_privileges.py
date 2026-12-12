@@ -244,7 +244,7 @@ async def test_split_owner_migrator_runtime_real_upgrade_and_api_mutations(stack
             )
         )
         assert operator.execute("SELECT version_num FROM alembic_version").fetchone() == (
-            "0013_module_storage",
+            "0014_module_postgresql",
         )
         assert operator.execute("SELECT id FROM memberships WHERE company_id=%s", (cid,)).fetchone() == (
             membership,

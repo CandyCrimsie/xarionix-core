@@ -1,7 +1,9 @@
 """python -m scripts.deployment_agent — credentials only from protected environment/mounts."""
 
 import hashlib
+import json
 import os
+import re
 import signal
 import ssl
 import threading
@@ -111,6 +113,12 @@ class DeploymentAgent:
             report = self.engine.apply(job, lambda: self.authorize(job), artifact)
             receipt = {"fence": str(job.fence), "success": True, "report": report.model_dump(mode="json")}
         except (EngineFailure, PackageError) as error:
+            diagnostic = (
+                str(error)
+                if isinstance(error, EngineFailure) and re.fullmatch(r"[a-z_]{1,96}", str(error))
+                else "artifact_invalid"
+            )
+            print(json.dumps({"event": "deployment_failure", "code": diagnostic}), flush=True)
             code = (
                 "artifact_invalid"
                 if isinstance(error, PackageError)
@@ -163,6 +171,7 @@ def main() -> None:
         config = Config()
         state = State(config.storage_root)
         engine = Engine(config.engine_socket, config.engine_id)
+        engine.postgres_image = config.postgres_image
         try:
             with httpx.Client(
                 verify=ssl.create_default_context(), timeout=30, follow_redirects=False, trust_env=False

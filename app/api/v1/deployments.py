@@ -70,6 +70,7 @@ async def storage_detail(
             "revision": value.revision,
             "data_schema_version": value.data_schema_version,
             "maximum_bytes": value.maximum_bytes,
+            "engine": value.engine,
             "retained_epoch_count": len(value.retained_epochs),
             "deletion_supported": False,
         },

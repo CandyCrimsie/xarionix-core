@@ -13,6 +13,7 @@ from app.domains.packages.model import ModulePackage
 from app.domains.packages.schema import Manifest
 
 PROFILE = "module-api-stateful-v1"
+POSTGRES_PROFILE = "module-api-postgres-v1"
 MAXIMUM_BYTES = 67108864
 
 
@@ -25,7 +26,7 @@ async def snapshot(
     profile: str,
 ) -> dict[str, Any]:
     allocation = await ctx.session.get(ModuleStorageAllocation, installation.id)
-    if profile != PROFILE:
+    if profile not in {PROFILE, POSTGRES_PROFILE}:
         metadata = await ctx.session.get(ModuleSDKContract, package.id)
         if (
             metadata is not None
@@ -46,6 +47,9 @@ async def snapshot(
     declaration = sdk.storage
     if declaration is None or metadata.sha256 != sdk.digest():
         fail(409, "signed_module_storage_required")
+    engine = "postgresql" if profile == POSTGRES_PROFILE else "sqlite"
+    if declaration.engine != engine or (allocation is not None and (allocation.engine or "sqlite") != engine):
+        fail(409, "storage_engine_change_requires_explicit_migration")
     if allocation is not None and (
         allocation.host_id != payload.host_id or allocation.maximum_bytes != MAXIMUM_BYTES
     ):
@@ -91,6 +95,7 @@ async def snapshot(
     if payload.operation == "backup" and schema == 0:
         fail(409, "storage_database_not_initialized")
     binding = StorageBinding(
+        engine=engine,
         module_id=installation.module_id,
         epoch_id=epoch,
         next_epoch_id=uuid5(payload.idempotency_key, "restore-data-epoch")
@@ -123,6 +128,7 @@ async def reserve(ctx: Context, body: dict[str, Any]) -> None:
             fail(409, "storage_allocation_missing")
         ctx.session.add(
             ModuleStorageAllocation(
+                engine=binding.engine,
                 installation_id=installation,
                 host_id=UUID(body["host_id"]),
                 epoch_id=binding.epoch_id,
@@ -172,6 +178,7 @@ async def acknowledge(ctx: Any, job: DeploymentJob, report: StorageReport | None
     if (
         allocation is None
         or allocation.host_id != job.host_id
+        or (allocation.engine or "sqlite") != binding.engine
         or allocation.revision != binding.allocation_revision
     ):
         fail(409, "storage_allocation_revision_conflict")

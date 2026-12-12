@@ -19,7 +19,7 @@ class MigrationDeclaration(Strict):
 
 
 class StorageDeclaration(Strict):
-    engine: Literal["sqlite"]
+    engine: Literal["sqlite", "postgresql"]
     data_schema_version: int = Field(ge=1, le=128)
     compatible_minimum: int = Field(ge=1, le=128)
     compatible_maximum: int = Field(ge=1, le=128)

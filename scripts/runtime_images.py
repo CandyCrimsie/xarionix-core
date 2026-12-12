@@ -14,6 +14,8 @@ def check(*, scan: bool = True) -> None:
     agent, hello = "xarionix-deployment-agent:test-" + suffix, "xarionix-hello:test-" + suffix
     gateway, business = "xarionix-gateway-agent:test-" + suffix, "xarionix-hello-business:test-" + suffix
     stateful = "xarionix-stateful-business:test-" + suffix
+    postgres = "xarionix-postgres-business:test-" + suffix
+    database = "xarionix-module-postgres:test-" + suffix
     name = "xarionix-runtime-smoke-" + suffix
     try:
         docker(["build", "--target", "deployment-agent", "--tag", agent, "."], timeout=1200)
@@ -24,12 +26,18 @@ def check(*, scan: bool = True) -> None:
             ["build", "-f", "examples/modules/hello-business-stateful/Dockerfile", "--tag", stateful, "."],
             timeout=600,
         )
+        docker(
+            ["build", "-f", "examples/modules/hello-business-postgresql/Dockerfile", "--tag", postgres, "."],
+            timeout=600,
+        )
+        docker(["build", "--tag", database, "deploy/module-postgresql"], timeout=600)
         for image, user in (
             (agent, "1000:1000"),
             (hello, "10001:10001"),
             (gateway, "1000:1000"),
             (business, "10001:10001"),
             (stateful, "10001:10001"),
+            (postgres, "10001:10001"),
         ):
             config = json.loads(docker(["image", "inspect", image]).stdout)[0]["Config"]
             if config["User"] != user or config.get("Volumes"):
@@ -97,13 +105,15 @@ def check(*, scan: bool = True) -> None:
             ci.trivy(gateway, "trivy-gateway-agent.json")
             ci.trivy(business, "trivy-business-runtime.json")
             ci.trivy(stateful, "trivy-stateful-runtime.json")
+            ci.trivy(postgres, "trivy-postgresql-runtime.json")
+            ci.trivy(database, "trivy-postgresql-policy.json")
         print("Separate Deployment Agent and Hello image smoke gates passed (no registry push)")
     finally:
         try:
             docker(["rm", "--force", name])
         except RuntimeError:
             pass
-        for image in (agent, hello, gateway, business, stateful):
+        for image in (agent, hello, gateway, business, stateful, postgres, database):
             try:
                 docker(["image", "rm", image])
             except RuntimeError:

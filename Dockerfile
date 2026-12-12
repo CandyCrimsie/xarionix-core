@@ -11,6 +11,8 @@ COPY sdk/python/src/xarionix_sdk ./sdk/python/src/xarionix_sdk
 RUN /opt/venv/bin/pip install --no-deps . && /opt/venv/bin/python -m pip uninstall --yes pip
 
 FROM ${PYTHON_IMAGE} AS base-runtime
+# Apply security fixes from the pinned Alpine release branch before the image is scanned.
+RUN apk upgrade --no-cache busybox busybox-binsh ssl_client libcrypto3 libssl3 sqlite-libs
 ARG VERSION=0.1.0
 ARG VCS_REF=unknown
 ARG SOURCE_URL=unknown

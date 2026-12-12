@@ -143,3 +143,7 @@ XARIONIX_RUN_DOCKER_TESTS=1 .venv/bin/pytest tests/integration -vv
 ## Следующие этапы
 
 Sprint 4B: `.xpkg` specification, manifest/trust policy, signatures и compatibility checks. Полноценные Module Manager, user delegation/token exchange, business gateway, Org hierarchy, payroll, SMTP и frontend отложены. Модули не получают Core DB credentials. Readiness требует `0005_module_control`; до production upgrade прочтите [maintenance guide](docs/sprint-4a-validation.md). `make locking-benchmark` сохраняет DB comparison 0002 → 0003; module HTTP measurement встроен в новые integration tests. Read-only privilege audit: `python -m scripts.db_privileges` внутри настроенного Core-контейнера; ownership/credentials он не меняет.
+
+## Единая установка и PostgreSQL-модули
+
+Для совместного development-старта Core/Web и optional ERP используйте соседний `xarionix-deploy`: `./xarionix init`, `./xarionix up`, `./xarionix doctor`. Самостоятельные команды Core сохраняются. Production использует operator-approved OCI digests и предоставленные TLS certificates. См. [PostgreSQL storage](docs/module-postgresql-storage.md), [безопасность](docs/module-postgresql-security.md), [миграции](docs/module-postgresql-migrations.md), [backup](docs/module-postgresql-backup.md) и [перенос SQLite](docs/module-sqlite-migration.md).

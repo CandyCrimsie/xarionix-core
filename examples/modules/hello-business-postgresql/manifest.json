@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "module": {
+    "id": "hello-business-pg",
+    "name": "\u041f\u0440\u0438\u043c\u0435\u0440 \u0431\u0438\u0437\u043d\u0435\u0441-\u043c\u043e\u0434\u0443\u043b\u044f",
+    "version": "2.0.0",
+    "type": "standard",
+    "description": "\u041f\u043e\u0441\u0442\u043e\u044f\u043d\u043d\u044b\u0435 \u0437\u0430\u043f\u0438\u0441\u0438 \u043a\u043e\u043c\u043f\u0430\u043d\u0438\u0439 \u0432 \u0438\u0437\u043e\u043b\u0438\u0440\u043e\u0432\u0430\u043d\u043d\u043e\u043c SQLite storage"
+  },
+  "publisher": {
+    "id": "example-runtime"
+  },
+  "compatibility": {
+    "core": ">=0.1.0 <1.0.0",
+    "module_protocol": 1
+  },
+  "permissions": {
+    "namespace": "hello_pg",
+    "definitions": [
+      {
+        "key": "hello_pg.status.read",
+        "description": "\u041f\u0440\u043e\u0432\u0435\u0440\u043a\u0430 \u0431\u0438\u0437\u043d\u0435\u0441-\u043c\u043e\u0434\u0443\u043b\u044f",
+        "scope": "company"
+      },
+      {
+        "key": "hello_pg.items.read",
+        "description": "\u0427\u0442\u0435\u043d\u0438\u0435 \u0437\u0430\u043f\u0438\u0441\u0435\u0439 \u043f\u0440\u0438\u043c\u0435\u0440\u0430",
+        "scope": "company"
+      },
+      {
+        "key": "hello_pg.items.create",
+        "description": "\u0421\u043e\u0437\u0434\u0430\u043d\u0438\u0435 \u0437\u0430\u043f\u0438\u0441\u0435\u0439 \u043f\u0440\u0438\u043c\u0435\u0440\u0430",
+        "scope": "company"
+      }
+    ]
+  },
+  "dependencies": [],
+  "artifacts": []
+}

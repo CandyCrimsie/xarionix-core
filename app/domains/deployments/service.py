@@ -161,7 +161,7 @@ async def snapshot(ctx: Context, payload: PlanCreate, runtime: dict[str, Any]) -
         fail(409, "deployment_platform_incompatible")
     api_metadata: dict[str, Any] = {}
     selected_profile = current.profile if current and payload.operation in SAFETY else payload.profile
-    if selected_profile in {"module-api-private-v1", "module-api-stateful-v1"}:
+    if selected_profile in {"module-api-private-v1", "module-api-stateful-v1", "module-api-postgres-v1"}:
         from app.domains.module_gateway.model import ModuleAPIContract
 
         api = await ctx.session.get(ModuleAPIContract, package.id)

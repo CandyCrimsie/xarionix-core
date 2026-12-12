@@ -26,7 +26,13 @@ Operation = Literal[
     "backup",
     "restore",
 ]
-Profile = Literal["offline-small-v1", "offline-medium-v1", "module-api-private-v1", "module-api-stateful-v1"]
+Profile = Literal[
+    "offline-small-v1",
+    "offline-medium-v1",
+    "module-api-private-v1",
+    "module-api-stateful-v1",
+    "module-api-postgres-v1",
+]
 PROFILES: dict[str, dict[str, int]] = {
     "offline-small-v1": {"memory": 268435456, "cpu_quota": 50000, "pids": 64, "tmpfs": 67108864},
     "offline-medium-v1": {"memory": 536870912, "cpu_quota": 100000, "pids": 128, "tmpfs": 67108864},
@@ -39,6 +45,9 @@ PROFILES: dict[str, dict[str, int]] = {
         "storage": 67108864,
     },
 }
+PROFILES["module-api-postgres-v1"] = dict(
+    PROFILES["module-api-stateful-v1"], database_memory=536870912, database_pids=128
+)
 SAFETY = frozenset({"stop", "quarantine", "retire", "deprovision", "inspect"})
 
 
@@ -69,6 +78,9 @@ class PlanCreate(Input):
 
 
 class StorageBinding(Input):
+    engine: Literal["sqlite", "postgresql"] = Field(
+        default="sqlite", exclude_if=lambda value: value == "sqlite"
+    )
     schema_version: Literal[1] = 1
     module_id: str = Field(pattern=r"^[a-z][a-z0-9-]{1,62}$")
     epoch_id: UUID
@@ -169,9 +181,11 @@ class Delivery(Input):
 
     @model_validator(mode="after")
     def storage_capability(self) -> "Delivery":
-        if self.profile == "module-api-stateful-v1":
+        if self.profile in {"module-api-stateful-v1", "module-api-postgres-v1"}:
             if self.storage is None or self.installation_generation is None:
                 raise ValueError("stateful_storage_binding_required")
+            if (self.storage.engine == "postgresql") != (self.profile == "module-api-postgres-v1"):
+                raise ValueError("storage_engine_profile_mismatch")
         elif self.storage is not None:
             raise ValueError("unexpected_storage_capability")
         return self

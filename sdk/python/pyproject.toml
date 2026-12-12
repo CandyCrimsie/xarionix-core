@@ -9,6 +9,9 @@ description = "SDK изолированных бизнес-модулей Xarion
 requires-python = ">=3.12,<3.16"
 dependencies = []
 
+[project.optional-dependencies]
+postgresql = ["psycopg[binary]>=3.2.12,<4"]
+
 [project.scripts]
 xarionix-module = "xarionix_sdk.cli:main"
 

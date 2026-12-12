@@ -1,6 +1,7 @@
 """Required native rootless E2E. Real SDK/OCI, Core, PostgreSQL, Keycloak and business rows."""
 
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -23,8 +24,21 @@ from test_sprint3 import grant, new_role
 from app.domains.packages.storage import Storage
 from scripts.deployment_agent.engine import Engine
 
-stack, actors, tenants = managed.stack, managed.actors, managed.tenants
+actors, tenants = managed.actors, managed.tenants
 pytestmark = [pytest.mark.integration, pytest.mark.runtime]
+
+
+@pytest.fixture(scope="module", params=("postgresql", "sqlite"))
+def storage_backend(request):
+    return request.param
+
+
+@pytest.fixture(scope="module")
+def stack(tmp_path_factory, storage_backend):
+    # One engine ID is unique in Core. Each backend gets an independent catalog
+    # and realm so the real daemon can be reused after the first fixture exits.
+    with managed.managed_stack(tmp_path_factory) as value:
+        yield value
 
 
 @pytest.fixture(scope="module")
@@ -58,9 +72,11 @@ def runtime_engine():
         for volume in engine.call("GET", "/volumes").get("Volumes") or []:
             labels = volume.get("Labels") or {}
             if (
-                labels.get("io.xarionix.storage.installation") in engine.test_installations
-                and labels.get("io.xarionix.storage.engine") == engine.expected_id
-            ):
+                labels.get("io.xarionix.storage.installation")
+                or labels.get("io.xarionix.postgres.installation")
+            ) in engine.test_installations and (
+                labels.get("io.xarionix.storage.engine") or labels.get("io.xarionix.postgres.engine")
+            ) == engine.expected_id:
                 engine.call("DELETE", "/volumes/" + volume["Name"])
         for digest in sorted(engine.test_images):
             image = engine.call("GET", "/images/" + digest + "/json")
@@ -84,9 +100,28 @@ def publish(actors, engine, value, store):
 
 
 @pytest.fixture
-def runtime_bundle(actors, runtime_engine, tmp_path):
+def runtime_bundle(actors, runtime_engine, tmp_path, storage_backend):
     publisher = "stateful-" + uuid4().hex[:12]
-    value = stateful_package(tmp_path / "v1", platform=runtime_engine.platform, publisher=publisher)
+    value = stateful_package(
+        tmp_path / "v1", platform=runtime_engine.platform, publisher=publisher, backend=storage_backend
+    )
+    if storage_backend == "postgresql":
+        docker = ["docker", "--host", "unix://" + str(runtime_engine.socket)]
+        tag = "xarionix-module-postgres:test-" + uuid4().hex
+        subprocess.run(
+            [*docker, "build", "--tag", tag, "deploy/module-postgresql"],
+            cwd=managed.ROOT,
+            check=True,
+            capture_output=True,
+            timeout=420,
+        )
+        image_id = subprocess.check_output(
+            [*docker, "image", "inspect", "--format", "{{.Id}}", tag], text=True
+        ).strip()
+        runtime_engine.postgres_image = image_id
+        runtime_engine.test_images.add(image_id)
+    else:
+        runtime_engine.postgres_image = None
     response = admin(
         actors,
         "POST",
@@ -104,7 +139,7 @@ def runtime_bundle(actors, runtime_engine, tmp_path):
     assert response.status_code == 201, response.text
     assert (
         admin(
-            actors, "PUT", f"/package-publishers/{pid}/namespaces", json={"namespaces": ["hello"]}
+            actors, "PUT", f"/package-publishers/{pid}/namespaces", json={"namespaces": [value["namespace"]]}
         ).status_code
         == 200
     )
@@ -120,7 +155,9 @@ def deployment(actors, installation, host, operation="start", *, backup=None, mi
         "operation": operation,
         "expected_installation_generation": installation["generation"],
         "expected_deployment_generation": current["generation"] if current else 0,
-        "profile": "module-api-stateful-v1",
+        "profile": "module-api-postgres-v1"
+        if installation["module_id"] == "hello-business-pg"
+        else "module-api-stateful-v1",
     }
     if backup:
         body["backup_id"] = backup
@@ -136,19 +173,39 @@ def deployment(actors, installation, host, operation="start", *, backup=None, mi
         actors, "POST", f"/deployment-plans/{plan['id']}/approve", json={"digest": plan["digest"]}
     )
     assert response.status_code == 200, response.text
-    return wait_job(actors, installation["id"], response.json()["job_id"])
+    try:
+        return wait_job(actors, installation["id"], response.json()["job_id"])
+    except AssertionError:
+        import json
+
+        for line in (Path(host["storage_root"]).parent / "agent.log").read_text().splitlines():
+            try:
+                diagnostic = json.loads(line)
+                if diagnostic.get("event") in {
+                    "module_storage_error",
+                    "deployment_failure",
+                    "engine_operation_error",
+                    "postgres_command_error",
+                }:
+                    print(diagnostic, flush=True)
+            except ValueError:
+                pass
+        raise
 
 
 async def test_real_stateful_company_data_restart_upgrade_migration_backup_restore_and_retention(
     stack, actors, tenants, installer, runtime_bundle, runtime_engine, live_agent, tmp_path
 ):
     bundle, engine = runtime_bundle, runtime_engine
+    module_id, namespace, backend = bundle["manifest"]["module"]["id"], bundle["namespace"], bundle["backend"]
     host, _, _ = live_agent
     plan = prepare(actors, bundle)
-    assert plan["plan"]["module_storage"]["required_profile"] == "module-api-stateful-v1"
+    assert plan["plan"]["module_storage"]["required_profile"] == (
+        "module-api-postgres-v1" if backend == "postgresql" else "module-api-stateful-v1"
+    )
     approve(actors, plan)
     await apply(installer, bundle, plan)
-    installation = installed(actors, "hello-business")
+    installation = installed(actors, module_id)
     engine.test_installations.add(installation["id"])
     identity = gateway_identity(stack)
     response = admin(
@@ -163,7 +220,7 @@ async def test_real_stateful_company_data_restart_upgrade_migration_backup_resto
     enabled = prepare(actors, bundle, "enable", installation["generation"])
     approve(actors, enabled)
     await apply(installer, bundle, enabled)
-    installation = installed(actors, "hello-business")
+    installation = installed(actors, module_id)
     # A new installation generation requires a reviewed exact runtime configuration.
     deployment(actors, installation, host)
     environment = {k: os.environ[k] for k in ("PATH", "LANG") if k in os.environ}
@@ -194,7 +251,7 @@ async def test_real_stateful_company_data_restart_upgrade_migration_backup_resto
 
     def operation(actor, company, op="items-read", body=None):
         return call(
-            actor, "POST", f"/companies/{company}/modules/hello-business/operations/{op}", json=body or {}
+            actor, "POST", f"/companies/{company}/modules/{module_id}/operations/{op}", json=body or {}
         )
 
     def values(actor, company):
@@ -206,19 +263,22 @@ async def test_real_stateful_company_data_restart_upgrade_migration_backup_resto
     def grant_access():
         for actor, company in (("alice", a), ("bob", b)):
             role = new_role(
-                actors, company, ["hello.items.read", "hello.items.create", "hello.status.read"], actor=actor
+                actors,
+                company,
+                [f"{namespace}.items.read", f"{namespace}.items.create", f"{namespace}.status.read"],
+                actor=actor,
             )
             members = call(actor, "GET", f"/companies/{company}/members").json()["items"]
             member = next(m["id"] for m in members if m["user_id"] == actors["identities"][actor]["user_id"])
             assert grant(actors, company, member, role["id"], actor=actor).status_code == 204
 
     async def enable_version(value):
-        current = installed(actors, "hello-business")
+        current = installed(actors, module_id)
         assert operation("alice", a).status_code in {403, 404, 409}
         plan = prepare(actors, value, "enable", current["generation"])
         approve(actors, plan)
         await apply(installer, value, plan)
-        current = installed(actors, "hello-business")
+        current = installed(actors, module_id)
         deployment(actors, current, host)
         grant_access()  # Explicit reviewed grants for the new permission epoch.
         return current
@@ -255,6 +315,55 @@ async def test_real_stateful_company_data_restart_upgrade_migration_backup_resto
             assert created.status_code == 200, created.text  # Never retry an uncertain write.
         assert values("alice", a) == {"A1"} and values("bob", b) == {"B1"}
         print("Stateful E2E: separate company rows persisted", flush=True)
+        if backend == "postgresql":
+            info = next(
+                row
+                for row in engine.call("GET", "/containers/json")
+                if row.get("Labels", {}).get("io.xarionix.deployment.installation") == installation["id"]
+            )
+            probe = r"""import json,psycopg,socket,os
+v=json.load(open('/run/xarionix-db/connection.json'))
+kw=dict(host='/run/xarionix-postgresql',dbname=v['database'],user=v['user'],password=v['password'],connect_timeout=2)
+with psycopg.connect(**kw,autocommit=True) as c:
+ assert c.execute('SELECT rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls FROM pg_roles WHERE rolname=current_user').fetchone()==(False,False,False,False,False)
+ for statement in ('CREATE ROLE forbidden','CREATE DATABASE forbidden','CREATE TABLE forbidden(id int)','UPDATE xarionix_schema SET version=99','SELECT rolpassword FROM pg_authid'):
+  try: c.execute(statement)
+  except psycopg.errors.InsufficientPrivilege: pass
+  else: raise AssertionError('runtime DDL or admin privilege granted')
+for db in ('postgres','template1','xarionix_core','keycloak','xarionix_erp','foreign_module'):
+ try: psycopg.connect(**(kw|{'dbname':db})).close()
+ except psycopg.Error: pass
+ else: raise AssertionError('foreign database accessible')
+s=socket.socket();s.settimeout(1)
+try: s.connect(('192.0.2.1',443))
+except OSError: pass
+else: raise AssertionError('runtime egress available')
+finally: s.close()
+assert not os.path.exists('/var/run/docker.sock')
+print(json.dumps({'postgres_isolation':'passed'}))
+"""
+            # The negative authentication attempts run in series under the real
+            # cgroup quota. Keep the production healthcheck's 5s deadline intact.
+            probe_id = engine.call(
+                "POST",
+                f"/containers/{info['Id']}/exec",
+                json={
+                    "User": "10001:10001",
+                    "AttachStdout": True,
+                    "AttachStderr": True,
+                    "Cmd": ["/usr/local/bin/python", "-I", "-c", probe],
+                },
+            )["Id"]
+            stream = engine.call(
+                "POST", f"/exec/{probe_id}/start", json={"Detach": False, "Tty": False}, timeout=30
+            )
+            result = engine.call("GET", f"/exec/{probe_id}/json")
+            assert result["ExitCode"] == 0, "PostgreSQL role or network isolation probe failed"
+            assert len(stream) >= 8 and stream[:4] == b"\x01\0\0\0"
+            output = stream[8 : 8 + int.from_bytes(stream[4:8], "big")]
+            assert json.loads(output)["postgres_isolation"] == "passed"
+            print("PostgreSQL E2E: real SQL privilege and network denials passed", flush=True)
+
         assert operation("alice", b).status_code == 404
         assert operation("alice", a, "items-create", {"name": "bad", "company_id": b}).status_code != 200
         deployment(actors, installation, host, "restart")
@@ -268,6 +377,7 @@ async def test_real_stateful_company_data_restart_upgrade_migration_backup_resto
                 tmp_path / "v111",
                 platform=engine.platform,
                 publisher=bundle["publisher"],
+                backend=backend,
                 version="1.1.1",
                 key=key,
             ),
@@ -276,7 +386,7 @@ async def test_real_stateful_company_data_restart_upgrade_migration_backup_resto
         update = prepare(actors, compatible, "update", installation["generation"])
         approve(actors, update)
         await apply(installer, compatible, update)
-        installation = installed(actors, "hello-business")
+        installation = installed(actors, module_id)
         wait_stopped(actors, installation["id"], "quarantined")
         deployment(actors, installation, host, "upgrade")
         installation = await enable_version(compatible)
@@ -290,6 +400,7 @@ async def test_real_stateful_company_data_restart_upgrade_migration_backup_resto
                 tmp_path / "v120",
                 platform=engine.platform,
                 publisher=bundle["publisher"],
+                backend=backend,
                 version="1.2.0",
                 schema=2,
                 key=key,
@@ -299,7 +410,7 @@ async def test_real_stateful_company_data_restart_upgrade_migration_backup_resto
         update = prepare(actors, migrated, "update", installation["generation"])
         approve(actors, update)
         await apply(installer, migrated, update)
-        installation = installed(actors, "hello-business")
+        installation = installed(actors, module_id)
         wait_stopped(actors, installation["id"], "quarantined")
         # Catalog update and its security stop advance the allocation revision.
         # Back up the stopped previous runtime after this reconciliation, before
@@ -319,7 +430,7 @@ async def test_real_stateful_company_data_restart_upgrade_migration_backup_resto
         rollback = prepare(actors, compatible, "rollback", installation["generation"])
         approve(actors, rollback)
         await apply(installer, compatible, rollback)
-        installation = installed(actors, "hello-business")
+        installation = installed(actors, module_id)
         wait_stopped(actors, installation["id"], "quarantined")
         refused = deployment(actors, installation, host, "rollback", expected=409)
         assert refused.json()["detail"]["code"] == "storage_schema_incompatible"
@@ -337,8 +448,13 @@ async def test_real_stateful_company_data_restart_upgrade_migration_backup_resto
         status = runtime_status(actors, installation["id"])
         info = engine.inspect(status["container_id"])
         assert info["Config"]["User"] == "10001:10001" and info["HostConfig"]["ReadonlyRootfs"] is True
-        assert info["HostConfig"]["NetworkMode"] == "none" and len(info["Mounts"]) == 1
-        assert info["Mounts"][0]["Type"] == "volume" and info["Mounts"][0]["Destination"] == "/data"
+        assert info["HostConfig"]["NetworkMode"] == "none"
+        assert len(info["Mounts"]) == (2 if backend == "postgresql" else 1)
+        assert all(m["Type"] == "volume" for m in info["Mounts"])
+        if backend == "postgresql":
+            assert all(m["RW"] is False for m in info["Mounts"])
+        else:
+            assert info["Mounts"][0]["Destination"] == "/data"
         assert all(
             not any(secret in entry for secret in ("DB_PASSWORD=", "CLIENT_SECRET=", "ACCESS_TOKEN="))
             for entry in info["Config"]["Env"]
@@ -346,8 +462,9 @@ async def test_real_stateful_company_data_restart_upgrade_migration_backup_resto
         disabled = prepare(actors, compatible, "disable", installation["generation"])
         approve(actors, disabled)
         await apply(installer, compatible, disabled)
-        installation = installed(actors, "hello-business")
+        installation = installed(actors, module_id)
         wait_stopped(actors, installation["id"], "quarantined")
+        assert operation("alice", a).status_code in {403, 404, 409}
         deployment(actors, installation, host, "deprovision")
         uninstall = prepare(actors, compatible, "uninstall", installation["generation"])
         approve(actors, uninstall)
@@ -358,16 +475,17 @@ async def test_real_stateful_company_data_restart_upgrade_migration_backup_resto
             and retained.json()["allocation"]["epoch_id"] == metadata["allocation"]["epoch_id"]
         )
         volumes = engine.call("GET", "/volumes")["Volumes"]
-        assert (
-            len(
-                [
-                    v
-                    for v in volumes
-                    if (v.get("Labels") or {}).get("io.xarionix.storage.installation") == installation["id"]
-                ]
-            )
-            == 2
-        )
+        assert len(
+            [
+                v
+                for v in volumes
+                if (
+                    (v.get("Labels") or {}).get("io.xarionix.storage.installation")
+                    or (v.get("Labels") or {}).get("io.xarionix.postgres.installation")
+                )
+                == installation["id"]
+            ]
+        ) == (8 if backend == "postgresql" else 2)
         assert (
             admin(actors, "DELETE", f"/runtime-deployments/{installation['id']}/storage").status_code == 405
         )

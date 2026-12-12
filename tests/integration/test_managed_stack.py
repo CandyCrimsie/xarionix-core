@@ -16,6 +16,7 @@ import subprocess
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
@@ -67,8 +68,8 @@ def stage_bootstrap_script(folder: Path) -> Path:
     return target
 
 
-@pytest.fixture(scope="module")
-def stack(tmp_path_factory):
+@contextmanager
+def managed_stack(tmp_path_factory):
     if os.environ.get("XARIONIX_RUN_DOCKER_TESTS") != "1":
         if os.environ.get("CI") == "true":
             pytest.fail(
@@ -489,6 +490,12 @@ def stack(tmp_path_factory):
                 pytest.fail("Failed to remove the isolated test image")
 
 
+@pytest.fixture(scope="module")
+def stack(tmp_path_factory):
+    with managed_stack(tmp_path_factory) as value:
+        yield value
+
+
 def token(stack, client_id="integration-only", *, authentication_time=None):
     with stack["authentication_lock"], httpx.Client(timeout=10, trust_env=False) as client:
         if client_id != "integration-only":
@@ -563,7 +570,7 @@ def test_real_managed_keycloak_token_me_and_postgres_identity(stack):
         ).fetchone()
         assert row is not None and row[1] == stack["issuer"]
         assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == (
-            "0013_module_storage",
+            "0014_module_postgresql",
         )
         assert connection.execute(
             "SELECT rolsuper FROM pg_roles WHERE rolname = current_user"

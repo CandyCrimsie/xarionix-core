@@ -71,6 +71,7 @@ class StorageSchema:
     compatible_minimum: int
     compatible_maximum: int
     migrations: tuple[Migration, ...]
+    engine: str = "sqlite"
 
     def document(self) -> dict[str, Any]:
         if (
@@ -78,6 +79,7 @@ class StorageSchema:
                 type(value) is not int
                 for value in (self.version, self.compatible_minimum, self.compatible_maximum)
             )
+            or self.engine not in {"sqlite", "postgresql"}
             or not 1 <= self.compatible_minimum <= self.version <= self.compatible_maximum <= 128
             or [step.version for step in self.migrations] != list(range(1, self.version + 1))
         ):
@@ -85,7 +87,7 @@ class StorageSchema:
         from .validation import json_bytes
 
         return {
-            "engine": "sqlite",
+            "engine": self.engine,
             "data_schema_version": self.version,
             "compatible_minimum": self.compatible_minimum,
             "compatible_maximum": self.compatible_maximum,

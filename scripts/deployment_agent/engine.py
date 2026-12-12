@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import stat
 import tarfile
@@ -19,6 +20,7 @@ from xarionix_sdk.storage import StorageError
 from app.domains.deployments.contracts import PROFILES, Delivery, RuntimeReport, StorageReport
 from app.domains.module_gateway.contracts import Dispatch, json_bytes
 from scripts.deployment_agent.ipc import BRIDGE, exchange
+from scripts.deployment_agent.postgres import PostgresController
 from scripts.deployment_agent.storage import (
     CONFIG_ENV,
     CONFIG_LABEL,
@@ -70,9 +72,18 @@ print(json.dumps(json.loads(raw)))
 c.close()
 """
 
+POSTGRES_PROBE = """import http.client,json
+c=http.client.HTTPConnection('127.0.0.1',8080,timeout=2)
+c.request('GET','/_xarionix/storage/v1')
+r=c.getresponse()
+assert r.status==200
+print(json.dumps(json.loads(r.read(4096))))
+"""
+
 
 class Engine:
     storage_root: Path | None = None
+    postgres_image: str | None = None
 
     def __init__(self, socket: Path, expected_id: str):
         if (
@@ -107,7 +118,7 @@ class Engine:
         )
         seconds = (context.deadline - datetime.now(UTC)).total_seconds()
         if (
-            job.profile not in {"module-api-private-v1", "module-api-stateful-v1"}
+            job.profile not in {"module-api-private-v1", "module-api-stateful-v1", "module-api-postgres-v1"}
             or not contract
             or not op
             or context.installation_id != job.installation_id
@@ -121,7 +132,7 @@ class Engine:
         ):
             raise EngineFailure("runtime_binding_changed")
         json_bytes(frame.body, limit=min(65536, op.request.max_bytes), depth=frame.json_depth)
-        if job.profile == "module-api-stateful-v1" and (
+        if job.profile in {"module-api-stateful-v1", "module-api-postgres-v1"} and (
             job.storage is None or context.installation_generation != job.installation_generation
         ):
             raise EngineFailure("runtime_binding_changed")
@@ -130,7 +141,7 @@ class Engine:
             for r in self.owned(job)
             if r.get("Labels", {}).get("io.xarionix.deployment.image") == frame.image_digest
         ]
-        if job.profile == "module-api-stateful-v1":
+        if job.profile in {"module-api-stateful-v1", "module-api-postgres-v1"}:
             matches = [
                 row
                 for row in matches
@@ -144,7 +155,7 @@ class Engine:
             raise EngineFailure("module_unavailable")
         self.constraints(info, job)
         if (
-            job.profile == "module-api-stateful-v1"
+            job.profile in {"module-api-stateful-v1", "module-api-postgres-v1"}
             and validate_configuration(info, self.image(job), job).installation_generation
             != context.installation_generation
         ):
@@ -198,6 +209,39 @@ class Engine:
                     # Bounded cache GC must not remove an image still used by another installation.
                     return {}
                 if not 200 <= response.status_code < 300:
+                    phase = (
+                        "create"
+                        if path == "/containers/create"
+                        else path.split("/")[1]
+                        if path.startswith("/")
+                        else "engine"
+                    )
+                    reason = next(
+                        (
+                            code
+                            for code, marker in (
+                                ("permission_denied", b"permission denied"),
+                                ("read_only", b"read-only file system"),
+                                ("missing_path", b"no such file or directory"),
+                                ("mount_invalid", b"invalid mount"),
+                                ("resource_denied", b"operation not permitted"),
+                            )
+                            if marker in bytes(data).lower()
+                        ),
+                        "operation_failed",
+                    )
+                    print(
+                        json.dumps(
+                            {
+                                "event": "engine_operation_error",
+                                "phase": phase,
+                                "method": method,
+                                "status": response.status_code,
+                                "reason": reason,
+                            }
+                        ),
+                        flush=True,
+                    )
                     raise EngineFailure("engine_operation_failed")
                 # Exec output is Docker's bounded multiplexed stream, not arbitrary logs.
                 if path.endswith("/start") and "/exec/" in path:
@@ -321,7 +365,7 @@ class Engine:
             or info.get("Image") != image["Id"]
             or config.get("User") != "10001:10001"
             or (
-                job.profile != "module-api-stateful-v1"
+                job.profile not in {"module-api-stateful-v1", "module-api-postgres-v1"}
                 and (config.get("Env") or []) != (image.get("Config", {}).get("Env") or [])
             )
             or host.get("NetworkMode") != "none"
@@ -332,7 +376,10 @@ class Engine:
             or set(host.get("SecurityOpt", [])) != {"no-new-privileges"}
             or host.get("CgroupnsMode") != "private"
             or host.get("Binds")
-            or (job.profile != "module-api-stateful-v1" and (host.get("Mounts") or info.get("Mounts")))
+            or (
+                job.profile not in {"module-api-stateful-v1", "module-api-postgres-v1"}
+                and (host.get("Mounts") or info.get("Mounts"))
+            )
             or host.get("Devices")
             or host.get("DeviceRequests")
             or host.get("PortBindings")
@@ -346,16 +393,14 @@ class Engine:
             or host.get("Tmpfs") != {TMP_PATH: f"rw,noexec,nosuid,nodev,size={limits['tmpfs']}"}
         ):
             raise EngineFailure("isolation_unavailable")
-        if job.profile == "module-api-stateful-v1":
+        if job.profile in {"module-api-stateful-v1", "module-api-postgres-v1"}:
             if job.storage is None:
                 raise EngineFailure("storage_binding_required")
             try:
                 validate_configuration(info, image, job)
                 if labels.get("io.xarionix.storage.sdk-sha256") != job.storage.sdk_sha256:
                     raise StorageError("storage_sdk_binding_changed")
-                StorageController(self, self.storage_root).validate_mounts(
-                    info, job, epoch or job.storage.epoch_id
-                )
+                self.storage(job).validate_mounts(info, job, epoch or job.storage.epoch_id)
             except (StorageError, ValueError, OSError):
                 raise EngineFailure("isolation_unavailable") from None
         if info.get("State", {}).get("Running"):
@@ -371,7 +416,7 @@ class Engine:
                 or measured.get("cpu") != f"{limits['cpu_quota']} 100000"
             ):
                 raise EngineFailure("isolation_unavailable")
-            if job.profile in {"module-api-private-v1", "module-api-stateful-v1"}:
+            if job.profile in {"module-api-private-v1", "module-api-stateful-v1", "module-api-postgres-v1"}:
                 network = info.get("NetworkSettings", {})
                 measured_api = json.loads(self.execute(info["Id"], API_ISOLATION_PROBE))
                 if (
@@ -414,15 +459,31 @@ class Engine:
             raise EngineFailure("image_identity_mismatch")
         return image
 
+    def storage(self, job: Delivery) -> StorageController:
+        return (
+            PostgresController(self, self.storage_root)
+            if job.profile == "module-api-postgres-v1"
+            else StorageController(self, self.storage_root)
+        )
+
+    def storage_volume_name(self, job: Delivery, epoch: UUID) -> str:
+        if job.profile == "module-api-postgres-v1":
+            return PostgresController(self, self.storage_root).name(job, epoch, "socket")
+        return volume_name(job, epoch)
+
     def create(self, job: Delivery, *, epoch: UUID | None = None) -> str:
         limits = PROFILES[job.profile]
-        storage = StorageController(self, self.storage_root)
+        storage = self.storage(job)
         selected = epoch or (job.storage.epoch_id if job.storage else None)
-        if job.profile == "module-api-stateful-v1":
+        if job.profile in {"module-api-stateful-v1", "module-api-postgres-v1"}:
             if selected is None:
                 raise EngineFailure("storage_binding_required")
             storage.volume(job, selected, create=True)
-        text = configuration_text(job) if job.profile == "module-api-stateful-v1" else None
+        text = (
+            configuration_text(job)
+            if job.profile in {"module-api-stateful-v1", "module-api-postgres-v1"}
+            else None
+        )
         image = self.image(job)
         name = (
             "xarionix-"
@@ -459,7 +520,15 @@ class Engine:
                     ),
                 },
                 "HostConfig": {
-                    **({"Mounts": [storage.mount(job, selected)]} if text is not None and selected else {}),
+                    **(
+                        {
+                            "Mounts": storage.mounts(job, selected)
+                            if isinstance(storage, PostgresController)
+                            else [storage.mount(job, selected)]
+                        }
+                        if text is not None and selected
+                        else {}
+                    ),
                     "NetworkMode": "none",
                     "ReadonlyRootfs": True,
                     "Privileged": False,
@@ -492,7 +561,7 @@ class Engine:
     def stateful_report(self, job: Delivery, *, epoch: UUID | None = None) -> RuntimeReport:
         if job.storage is None:
             raise EngineFailure("storage_binding_required")
-        storage = StorageController(self, self.storage_root)
+        storage = self.storage(job)
         selected = epoch or storage.current_epoch(job)
         report = RuntimeReport(
             installation_id=job.installation_id,
@@ -511,7 +580,7 @@ class Engine:
             if info
             and info.get("Config", {}).get("Labels", {}).get("io.xarionix.deployment.image")
             == job.runtime.image_digest
-            and any(m.get("Name") == volume_name(job, selected) for m in info.get("Mounts", []))
+            and any(m.get("Name") == self.storage_volume_name(job, selected) for m in info.get("Mounts", []))
         ]
         if not candidates:
             return report
@@ -525,7 +594,12 @@ class Engine:
         if active:
             try:
                 self.execute(info["Id"], HEALTH_PROBE)
-                value = json.loads(self.execute(info["Id"], STORAGE_PROBE))
+                value = json.loads(
+                    self.execute(
+                        info["Id"],
+                        POSTGRES_PROBE if job.profile == "module-api-postgres-v1" else STORAGE_PROBE,
+                    )
+                )
                 config = validate_configuration(info, self.image(job), job)
                 if (
                     set(value)
@@ -562,7 +636,7 @@ class Engine:
     ) -> RuntimeReport:
         if job.storage is None:
             raise EngineFailure("storage_binding_required")
-        storage = StorageController(self, self.storage_root)
+        storage = self.storage(job)
         rows = self.owned(job)
         if job.operation == "inspect":
             authorize()
@@ -595,6 +669,8 @@ class Engine:
         if rows:
             self.trim_stopped(job, rows[0]["Id"])
         selected = job.storage.next_epoch_id if job.operation == "restore" else job.storage.epoch_id
+        if isinstance(storage, PostgresController):
+            storage.provision(job, selected)
         if job.operation == "restore":
             storage.backup_metadata(job)
         candidates = []
@@ -606,7 +682,9 @@ class Engine:
                 and info.get("Config", {}).get("Labels", {}).get("io.xarionix.deployment.image")
                 == job.runtime.image_digest
                 and CONFIG_ENV + desired in info.get("Config", {}).get("Env", [])
-                and any(m.get("Name") == volume_name(job, selected) for m in info.get("Mounts", []))
+                and any(
+                    m.get("Name") == self.storage_volume_name(job, selected) for m in info.get("Mounts", [])
+                )
             ):
                 candidates.append(row["Id"])
         if len(candidates) > 1:
@@ -650,6 +728,9 @@ class Engine:
             )
         healthy = False
         try:
+            if isinstance(storage, PostgresController):
+                storage.migrate_runtime(identifier, job, selected)
+                authorize()
             self.call("POST", "/containers/" + identifier + "/start")
             deadline = time.monotonic() + 30
             while True:
@@ -680,11 +761,11 @@ class Engine:
             if info is None or info.get("State", {}).get("Running"):
                 raise EngineFailure("runtime_inventory_invalid")
             self.call("DELETE", "/containers/" + row["Id"], params={"v": "false", "force": "false"})
-            if job.profile != "module-api-stateful-v1":
+            if job.profile not in {"module-api-stateful-v1", "module-api-postgres-v1"}:
                 self.call("DELETE", "/images/" + info["Image"], params={"force": "false", "noprune": "true"})
 
     def report(self, job: Delivery) -> RuntimeReport:
-        if job.profile == "module-api-stateful-v1":
+        if job.profile in {"module-api-stateful-v1", "module-api-postgres-v1"}:
             try:
                 return self.stateful_report(job)
             except (StorageError, sqlite3.DatabaseError, OSError, ValueError, tarfile.TarError):
@@ -730,10 +811,16 @@ class Engine:
     def apply(
         self, job: Delivery, authorize: Callable[[], None], archive: Path | None = None
     ) -> RuntimeReport:
-        if job.profile == "module-api-stateful-v1":
+        if job.profile in {"module-api-stateful-v1", "module-api-postgres-v1"}:
             try:
                 return self.apply_stateful(job, authorize, archive)
-            except (StorageError, sqlite3.DatabaseError, tarfile.TarError, ValueError, OSError):
+            except (StorageError, sqlite3.DatabaseError, tarfile.TarError, ValueError, OSError) as error:
+                diagnostic = (
+                    str(error)
+                    if isinstance(error, StorageError) and re.fullmatch(r"[a-z_]{1,96}", str(error))
+                    else type(error).__name__
+                )
+                print(json.dumps({"event": "module_storage_error", "code": diagnostic}), flush=True)
                 raise EngineFailure("storage_operation_failed") from None
         # Stops/quarantine remain possible even after trust, cgroup support or health is lost.
         rows = self.owned(job)

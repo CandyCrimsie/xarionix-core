@@ -276,16 +276,19 @@ def live_agent(stack, actors, deployment_identity, runtime_engine, runtime_bundl
         "STORAGE_ROOT": str(state),
         "ISOLATED_HTTP": "true",
     }
+    if engine.postgres_image is not None:
+        values["POSTGRES_IMAGE"] = engine.postgres_image
     environment.update({"XARIONIX_DEPLOYMENT_" + key: value for key, value in values.items()})
 
     def launch():
-        return subprocess.Popen(
-            [sys.executable, "-m", "scripts.deployment_agent"],
-            cwd=managed.ROOT,
-            env=environment,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        with (tmp_path / "agent.log").open("ab") as log:
+            return subprocess.Popen(
+                [sys.executable, "-m", "scripts.deployment_agent"],
+                cwd=managed.ROOT,
+                env=environment,
+                stdout=log,
+                stderr=log,
+            )
 
     process = launch()
     running = [process]

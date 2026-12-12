@@ -23,6 +23,7 @@ class ModuleStorageAllocation(Base):
     installation_id: Mapped[UUID] = mapped_column(
         ForeignKey("module_installations.id", ondelete="RESTRICT"), primary_key=True
     )
+    engine: Mapped[str] = mapped_column(String(16), default="sqlite", server_default="sqlite")
     host_id: Mapped[UUID] = mapped_column(ForeignKey("deployment_hosts.id", ondelete="RESTRICT"))
     epoch_id: Mapped[UUID] = mapped_column(Uuid)
     maximum_bytes: Mapped[int] = mapped_column(BigInteger)

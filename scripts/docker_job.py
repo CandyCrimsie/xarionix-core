@@ -53,6 +53,8 @@ REPORTS = {
     "trivy-gateway-agent.json",
     "trivy-business-runtime.json",
     "trivy-stateful-runtime.json",
+    "trivy-postgresql-runtime.json",
+    "trivy-postgresql-policy.json",
     "docker-job.json",
 }
 DIST = {"core-image.tar", "image.json"}

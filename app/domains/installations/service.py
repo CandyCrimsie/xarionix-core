@@ -152,12 +152,13 @@ async def runtime(
                 api = await ctx.session.get(ModuleAPIContract, value.package_id)
                 ready = bool(
                     ready
-                    and deployed.profile in {"module-api-private-v1", "module-api-stateful-v1"}
+                    and deployed.profile
+                    in {"module-api-private-v1", "module-api-stateful-v1", "module-api-postgres-v1"}
                     and api
                     and gateway_identity
                     and gateway_identity.status == "active"
                 )
-            if deployed.profile == "module-api-stateful-v1":
+            if deployed.profile in {"module-api-stateful-v1", "module-api-postgres-v1"}:
                 from app.domains.module_sdk.model import ModuleSDKContract, ModuleStorageAllocation
 
                 allocation = await ctx.session.get(ModuleStorageAllocation, value.id)
@@ -437,11 +438,16 @@ async def snapshot(
     api_metadata = await ctx.session.get(ModuleAPIContract, target.id)
     sdk_metadata = await ctx.session.get(ModuleSDKContract, target.id)
     storage_declaration = sdk_metadata.document.get("storage") if sdk_metadata else None
+    storage_profile = (
+        "module-api-postgres-v1"
+        if storage_declaration and storage_declaration.get("engine") == "postgresql"
+        else "module-api-stateful-v1"
+    )
     return {
         **(
             {
                 "module_storage": {
-                    "required_profile": "module-api-stateful-v1",
+                    "required_profile": storage_profile,
                     "declaration": storage_declaration,
                     "sdk_sha256": sdk_metadata.sha256,
                     "data_retention": "retained",
@@ -456,9 +462,7 @@ async def snapshot(
                 "module_api": {
                     "sha256": api_metadata.sha256,
                     "contract": api_metadata.document,
-                    "required_profile": "module-api-stateful-v1"
-                    if storage_declaration
-                    else "module-api-private-v1",
+                    "required_profile": storage_profile if storage_declaration else "module-api-private-v1",
                 }
             }
             if api_metadata

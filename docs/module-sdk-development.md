@@ -55,3 +55,7 @@ bounded concurrency, `/health/live`, `/health/ready`, `/version`, не отра�
 и штатного approval. JSON limits действуют и на UTF-8 bytes, и на глубину/число
 элементов. Company partitioning — ответственность SQL handlers, а не замена
 серверной проверки membership в Core.
+
+## PostgreSQL profile
+
+SDK остаётся независимым Python package. Для PostgreSQL используйте optional extra `pip install 'xarionix-sdk[postgresql]'` из утверждённого wheel/registry и подписывайте metadata с `storage.engine=postgresql`. Пример `examples/modules/hello-business-postgresql` собирается из корня Core: `docker build -f examples/modules/hello-business-postgresql/Dockerfile .`. Exact OCI digest включается в пакет обычным существующим `.xpkg` toolchain; новый signer не добавлен. Класс находится в `xarionix_sdk.postgresql.PostgresStorage`; `transaction(ctx)` принимает проверенный ModuleContext, а не company UUID из payload.
