@@ -292,7 +292,10 @@ def verify(path: Path, trust: TrustStore, limits: Limits = Limits()) -> Verified
 
             api = read_contract(path, manifest)
             sdk = read_sdk_contract(path, manifest, api)
+            from app.domains.module_ui.custom import read_custom
+
             ui = read_ui_contract(path, manifest, api, sdk)
+            read_custom(path, manifest, api, sdk, ui)
             return Verified(
                 manifest,
                 data,
