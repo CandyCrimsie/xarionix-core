@@ -569,9 +569,7 @@ def test_real_managed_keycloak_token_me_and_postgres_identity(stack):
             "SELECT id, issuer, subject FROM identities WHERE id = %s", (identifier,)
         ).fetchone()
         assert row is not None and row[1] == stack["issuer"]
-        assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == (
-            "0014_module_postgresql",
-        )
+        assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0015_module_ui",)
         assert connection.execute(
             "SELECT rolsuper FROM pg_roles WHERE rolname = current_user"
         ).fetchone() == (False,)

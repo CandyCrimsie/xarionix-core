@@ -9,6 +9,6 @@ RUN python -m pip install --no-cache-dir 'psycopg[binary]==3.3.4' \
 WORKDIR /app
 COPY --chown=10001:10001 sdk/python/src/xarionix_sdk /usr/local/lib/python3.13/site-packages/xarionix_sdk
 COPY --chown=10001:10001 --chmod=0644 examples/modules/hello-business-postgresql/hello.py examples/modules/hello-business-postgresql/migrate.py ./
-COPY --chown=10001:10001 --chmod=0644 examples/modules/hello-business-postgresql/module-sdk-v1.json ./module-sdk-v1.json
+COPY --chown=10001:10001 --chmod=0644 examples/modules/hello-business-postgresql/module-sdk-v1.json examples/modules/hello-business-postgresql/manifest.json ./
 USER 10001:10001
 CMD ["/usr/local/bin/python", "-I", "/app/hello.py"]

@@ -17,6 +17,8 @@ from app.domains.installations.model import (
     ModuleInstanceBinding,
 )
 from app.domains.installations.policy import MAX_PINS, PLAN_SECONDS, digest, policy, runtime_mode, transition
+from app.domains.module_ui.model import ModuleUIContract
+from app.domains.module_ui.review import review, summary
 from app.domains.modules.model import ModuleInstance, ModuleService
 from app.domains.modules.service import connection_state
 from app.domains.packages import reports
@@ -437,6 +439,13 @@ async def snapshot(
 
     api_metadata = await ctx.session.get(ModuleAPIContract, target.id)
     sdk_metadata = await ctx.session.get(ModuleSDKContract, target.id)
+    ui_metadata = await ctx.session.get(ModuleUIContract, target.id)
+    if action == "enable" and ui_metadata is not None and runtime_info["mode"] != "oci_v1":
+        blockers.append("module_ui_requires_oci_runtime")
+    old_ui_metadata = await ctx.session.get(ModuleUIContract, before.id) if before else None
+    effective_ui = None if action in {"disable", "uninstall"} else ui_metadata
+    if action in {"install", "enable"}:
+        old_ui_metadata = None
     storage_declaration = sdk_metadata.document.get("storage") if sdk_metadata else None
     storage_profile = (
         "module-api-postgres-v1"
@@ -444,6 +453,7 @@ async def snapshot(
         else "module-api-stateful-v1"
     )
     return {
+        **review(old_ui_metadata, effective_ui),
         **(
             {
                 "module_storage": {
@@ -690,7 +700,22 @@ async def bind(
 
 
 async def view(ctx: Context, value: ModuleInstallation) -> dict[str, Any]:
-    return (await views(ctx, [value]))[0]
+    result = (await views(ctx, [value]))[0]
+    ui = await ctx.session.get(ModuleUIContract, value.package_id)
+    result["module_ui"] = summary(ui)
+    if ui:
+        from app.domains.module_ui.discovery import available
+
+        if not result["current_trust"]:
+            state = "untrusted"
+        elif value.status != "installed_enabled":
+            state = "disabled"
+        elif not await available(ctx, value, await package(ctx, value.package_id)):
+            state = "runtime_unavailable"
+        else:
+            state = "ready"
+        result["ui_state"] = state
+    return result
 
 
 async def views(ctx: Context, values: Sequence[ModuleInstallation]) -> list[dict[str, Any]]:

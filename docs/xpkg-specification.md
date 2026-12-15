@@ -1,5 +1,13 @@
 # `.xpkg` V1 — нормативный формат
 
+6C.1 добавляет необязательный `payload/resources/module-ui-v1.json` в тот же подписанный
+inventory. Это строго декларативный JSON, привязанный к module ID, namespace, версии пакета,
+разрешениям и операциям `module-api-v1.json`; отдельной подписи или JavaScript в UI нет.
+Старый пакет без ресурса остаётся API-only. Полный контракт, ограничения и политика версий
+описаны в [спецификации Module UI](module-ui-contract.md). Импорт пакета сам по себе не
+публикует его навигацию: требуются утверждённые installation и deployment, доверенный
+издатель, здоровый runtime и пользовательские разрешения компании.
+
 6A определяет [module-api-v1.json](module-api-contract.md) как дополнительный signed
 inventory resource, не новый manifest/signature format. Старые canonical test vectors
 и artifact limits остаются прежними. Без этого resource legacy package не получает API.

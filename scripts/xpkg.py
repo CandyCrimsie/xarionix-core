@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import stat
@@ -15,6 +16,9 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from pydantic import ValidationError
 
+from app.domains.module_gateway.contracts import APIContract
+from app.domains.module_sdk.contracts import SDKContract
+from app.domains.module_ui.contracts import UIContract
 from app.domains.packages.archive import MANIFEST, SIGNATURE, Limits, digest_stream, verify
 from app.domains.packages.codec import PackageError, canonical, fingerprint, load_json, sign
 from app.domains.packages.reports import diff
@@ -164,6 +168,42 @@ def pack(
         temporary.unlink(missing_ok=True)
 
 
+def check_ui(
+    manifest_path: Path, api_path: Path, ui_path: Path, sdk_path: Path | None, *, output: Path | None = None
+) -> UIContract:
+    """Validate before signing. Generate normalizes only the JSON representation, never identities."""
+    manifest_data = load_json(read_file(manifest_path, 256 * 1024))
+    if not isinstance(manifest_data, dict):
+        raise PackageError("invalid_manifest")
+    raw_api = read_file(api_path, 65536)
+    if manifest_data.get("artifacts") == []:
+        # A template has no inventory until pack. Validate against the actual API resource.
+        manifest_data["artifacts"] = [
+            {
+                "path": "payload/resources/module-api-v1.json",
+                "size": len(raw_api),
+                "sha256": hashlib.sha256(raw_api).hexdigest(),
+            }
+        ]
+    manifest = Manifest.model_validate(manifest_data)
+    api = APIContract.model_validate(load_json(raw_api, 65536))
+    api.bound(manifest)
+    sdk = None
+    if sdk_path is not None:
+        sdk = SDKContract.model_validate(load_json(read_file(sdk_path, 65536), 65536))
+        sdk.bound(manifest, api)
+    raw = read_file(ui_path, 65536)
+    data = load_json(raw, 65536)
+    encoded = canonical(data)
+    if output is None and raw != encoded:
+        raise PackageError("module_ui_not_canonical")
+    ui = UIContract.model_validate(data)
+    ui.bound(manifest, api, sdk)
+    if output is not None:
+        exclusive(output, encoded, 0o600)
+    return ui
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Xarionix offline package tools (no installation)")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -187,6 +227,14 @@ def main() -> int:
     command = commands.add_parser("diff")
     command.add_argument("--previous", type=Path, required=True)
     command.add_argument("--current", type=Path, required=True)
+    for name in ("validate-ui", "generate-ui"):
+        command = commands.add_parser(name, help="Проверка деклараций UI, API и SDK перед подписью")
+        command.add_argument("--manifest", type=Path, required=True)
+        command.add_argument("--api-contract", type=Path, required=True)
+        command.add_argument("--sdk-contract", type=Path)
+        command.add_argument("--ui-contract", type=Path, required=True)
+        if name == "generate-ui":
+            command.add_argument("--output", type=Path, required=True, help="Новый канонический файл UI")
     arguments = parser.parse_args()
     try:
         match arguments.command:
@@ -211,6 +259,21 @@ def main() -> int:
                     else Limits()
                 )
                 result = verify(arguments.package, trust, limits).report()
+            case "validate-ui" | "generate-ui":
+                ui = check_ui(
+                    arguments.manifest,
+                    arguments.api_contract,
+                    arguments.ui_contract,
+                    arguments.sdk_contract,
+                    output=getattr(arguments, "output", None),
+                )
+                result = {
+                    "sha256": ui.digest(),
+                    "groups": len(ui.groups),
+                    "navigation": len(ui.navigation),
+                    "pages": len(ui.pages),
+                    "slots": len(ui.slots),
+                }
             case _:
                 result = diff(
                     Manifest.model_validate(load_json(read_file(arguments.previous, 256 * 1024))),

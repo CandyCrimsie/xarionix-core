@@ -70,6 +70,8 @@ class Relay:
         self, verdict: Verdict, body: dict[str, Any], *, request_id: UUID | None = None
     ) -> dict[str, Any]:
         config = self.config
+        if verdict.ui:
+            verdict.ui.check_request(body)
         session = self.sessions.get(verdict.host_id)
         if session is None or session.expires <= time.time() or time.monotonic() - session.last_seen > 8:
             fail(503, "gateway_agent_disconnected")
@@ -171,8 +173,15 @@ class Relay:
     async def revalidate(self, pending: Pending) -> None:
         v = pending.verdict
         try:
+            precondition = {"expected_ui_revision": v.ui.revision} if v.ui else {}
             current = await authorize(
-                self.database, self.config, v.claims, v.company_id, v.module_id, v.operation.id
+                self.database,
+                self.config,
+                v.claims,
+                v.company_id,
+                v.module_id,
+                v.operation.id,
+                **precondition,
             )
             if current != v:
                 fail(409, "gateway_authorization_changed")
@@ -207,6 +216,12 @@ class Relay:
         except ValueError:
             p.future.set_exception(HTTPException(502, detail={"code": "gateway_response_limit"}))
             fail(422, "gateway_response_limit")
+        if p.verdict.ui:
+            try:
+                p.verdict.ui.check_response(result.body, p.dispatch.body, p.verdict.company_id)
+            except ValueError:
+                p.future.set_exception(HTTPException(502, detail={"code": "module_ui_response_invalid"}))
+                fail(422, "module_ui_response_invalid")
         await self.revalidate(p)
         self.correlation(host, result.session_id, result.request_id, revision)
         p.future.set_result({"request_id": str(result.request_id), "body": result.body})

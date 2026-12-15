@@ -5,7 +5,7 @@ import time
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import Field
 
 from app.api.v1.dependencies import Ctx
@@ -94,10 +94,16 @@ async def identity_status(host_id: UUID, payload: IdentityStatus, ctx: Ctx) -> d
 
 @router.post("/companies/{company_id}/modules/{module_id}/operations/{operation_id}")
 async def operation(
-    company_id: UUID, module_id: str, operation_id: str, body: dict[str, Any], request: Request, claims: Human
+    company_id: UUID,
+    module_id: str,
+    operation_id: str,
+    body: dict[str, Any],
+    request: Request,
+    claims: Human,
+    ui_revision: Annotated[str | None, Header(alias="X-Xarionix-UI-Revision", max_length=64)] = None,
 ) -> dict[str, Any]:
     config, sessions = request.app.state.settings, request.app.state.sessions
-    verdict = await authorize(sessions, config, claims, company_id, module_id, operation_id)
+    verdict = await authorize(sessions, config, claims, company_id, module_id, operation_id, ui_revision)
     status = 200
     relay: Relay = request.app.state.gateway
     identifier = uuid4()

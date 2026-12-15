@@ -154,11 +154,22 @@ async def publish(ctx: Context, verified: Verified) -> tuple[ModulePackage, bool
         sdk = SDKContract.model_validate(verified.sdk_contract)
         ctx.session.add(ModuleSDKContract(package_id=value.id, sha256=sdk.digest(), document=sdk.document()))
         await ctx.session.flush()
+    if verified.ui_contract is not None:
+        from app.domains.module_ui.contracts import UIContract
+        from app.domains.module_ui.model import ModuleUIContract
+
+        ui = UIContract.model_validate(verified.ui_contract)
+        ctx.session.add(ModuleUIContract(package_id=value.id, sha256=ui.digest(), document=ui.document()))
+        await ctx.session.flush()
     audit(ctx, "package.imported", "module_package", value.id, package_sha256=value.package_sha256)
     return value, True
 
 
 async def view(ctx: Context, value: ModulePackage, store: TrustStore) -> dict[str, Any]:
+    from app.domains.module_ui.model import ModuleUIContract
+    from app.domains.module_ui.review import summary
+
+    ui = await ctx.session.get(ModuleUIContract, value.id)
     key = await ctx.session.get(PublisherSigningKey, value.signing_key_id)
     if key is None:
         fail(503, "package_signing_key_missing")
@@ -180,6 +191,7 @@ async def view(ctx: Context, value: ModulePackage, store: TrustStore) -> dict[st
         "cryptographic_validity_at_import": True,
         "blob_integrity": "not_checked",
         "core_compatible": Range.parse(manifest.compatibility.core).contains(VERSION),
+        "module_ui": summary(ui),
         "deployment_ready": False,
         "created_at": value.created_at,
         "verified_at": value.verified_at,

@@ -16,6 +16,10 @@ from app.domains.identity.model import Identity
 from app.domains.installations.model import ModuleInstallation
 from app.domains.module_gateway.contracts import APIContract, Operation
 from app.domains.module_gateway.model import GatewayIdentity, ModuleAPIContract
+from app.domains.module_ui.bindings import UIOperation
+from app.domains.module_ui.discovery import revision as ui_revision
+from app.domains.module_ui.discovery import verified_ui, visible_pages
+from app.domains.module_ui.model import ModuleUIContract
 from app.domains.packages.model import ModulePackage
 from app.domains.rbac.authorization import require
 from app.domains.users.model import User
@@ -35,6 +39,7 @@ class Verdict:
     module_id: str
     operation: Operation
     claims: dict[str, Any] = field(repr=False, compare=False)
+    ui: UIOperation | None = field(default=None, repr=False)
 
 
 async def authorize(
@@ -44,6 +49,7 @@ async def authorize(
     company_id: UUID,
     module_id: str,
     operation_id: str,
+    expected_ui_revision: str | None = None,
 ) -> Verdict:
     if not 1 <= len(operation_id) <= config.gateway_operation_id_length:
         fail(404, "gateway_operation_not_found")
@@ -76,7 +82,7 @@ async def authorize(
         op = next((o for o in api.operations if o.id == operation_id), None)
         if not op or not op.permission.startswith(installation.namespace + "."):
             fail(404, "gateway_operation_not_found")
-        await require(ctx, company_id, op.permission)
+        decision = await require(ctx, company_id, op.permission)
         if not await session.scalar(
             select(func.core_module_available(installation.namespace, config.modules_stale_seconds))
         ):
@@ -92,6 +98,23 @@ async def authorize(
             or runtime.image_digest != runtime.observed_image_digest
         ):
             fail(409, "gateway_runtime_binding_changed")
+        binding = None
+        if expected_ui_revision is not None:
+            ui = await session.get(ModuleUIContract, package.id)
+            if ui is None or expected_ui_revision != ui_revision(
+                package.package_sha256,
+                contract.sha256,
+                ui.sha256,
+                installation.generation,
+                runtime.generation,
+            ):
+                fail(409, "module_ui_revision_changed")
+            if runtime.installation_generation != installation.generation:
+                fail(409, "gateway_runtime_binding_changed")
+            ui_contract = verified_ui(installation, package, ui, contract)
+            binding = UIOperation.resolve(
+                expected_ui_revision, visible_pages(ui_contract, decision.permissions), operation_id
+            )
         return Verdict(
             runtime.host_id,
             installation.id,
@@ -105,6 +128,7 @@ async def authorize(
             module_id,
             op,
             {k: claims[k] for k in ("iss", "sub", "exp")},
+            binding,
         )
 
 

@@ -243,9 +243,7 @@ async def test_split_owner_migrator_runtime_real_upgrade_and_api_mutations(stack
                 sql.Identifier(runtime)
             )
         )
-        assert operator.execute("SELECT version_num FROM alembic_version").fetchone() == (
-            "0014_module_postgresql",
-        )
+        assert operator.execute("SELECT version_num FROM alembic_version").fetchone() == ("0015_module_ui",)
         assert operator.execute("SELECT id FROM memberships WHERE company_id=%s", (cid,)).fetchone() == (
             membership,
         )
@@ -285,6 +283,12 @@ async def test_split_owner_migrator_runtime_real_upgrade_and_api_mutations(stack
         ).fetchone() == ("xarionix_module_catalog",)
     with psycopg.connect(**(connection | {"user": installer_name, "password": installer_secret})) as db:
         assert db.execute("SELECT core_module_available('core',90)").fetchone() == (True,)
+        assert db.execute(
+            "SELECT has_table_privilege(current_user,'module_ui_contracts','SELECT'),"
+            "has_table_privilege(current_user,'module_ui_contracts','INSERT'),"
+            "has_table_privilege(current_user,'module_ui_contracts','UPDATE'),"
+            "has_table_privilege(current_user,'module_ui_contracts','DELETE')"
+        ).fetchone() == (True, False, False, False)
         assert db.execute("SELECT core_module_authorized(%s,90)", (uuid.uuid4(),)).fetchone() == (False,)
         assert db.execute("SELECT count(*) FROM runtime_deployments").fetchone() == (0,)
         assert db.execute(

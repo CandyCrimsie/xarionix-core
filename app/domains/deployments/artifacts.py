@@ -212,12 +212,17 @@ def _validate_runtime(path: Path, manifest: Manifest) -> RuntimeContract:
                         decoded.close()
         from app.domains.module_gateway.contracts import API_RESOURCE, read_contract
         from app.domains.module_sdk.contracts import SDK_RESOURCE, read_sdk_contract
+        from app.domains.module_ui.contracts import UI_RESOURCE
+        from app.domains.module_ui.contracts import read_contract as read_ui_contract
 
         api = read_contract(path, manifest)
         if api is not None:
             expected.add(API_RESOURCE)
-        if read_sdk_contract(path, manifest, api) is not None:
+        sdk = read_sdk_contract(path, manifest, api)
+        if sdk is not None:
             expected.add(SDK_RESOURCE)
+        if read_ui_contract(path, manifest, api, sdk) is not None:
+            expected.add(UI_RESOURCE)
         if set(inventory) != expected:
             raise PackageError("oci_unexpected_artifact")
     return contract

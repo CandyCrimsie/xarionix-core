@@ -19,6 +19,7 @@ from starlette.responses import Response
 from app.api.v1.deployments import router as deployments_router
 from app.api.v1.installations import router as installations_router
 from app.api.v1.module_gateway import router as gateway_router
+from app.api.v1.module_ui import router as module_ui_router
 from app.api.v1.modules import router as modules_router
 from app.api.v1.packages import router as packages_router
 from app.api.v1.rbac import router as rbac_router
@@ -114,7 +115,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             CORSMiddleware,
             allow_origins=config.cors_origins,
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-            allow_headers=["Authorization", "Content-Type"],
+            allow_headers=["Authorization", "Content-Type", "X-Xarionix-UI-Revision"],
             allow_credentials=False,
         )
 
@@ -164,5 +165,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(packages_router)
     app.include_router(installations_router)
     app.include_router(gateway_router)
+    app.include_router(module_ui_router)
     app.include_router(deployments_router)
     return app

@@ -1,5 +1,11 @@
 # Xarionix Core
 
+Sprint 6C.1 добавляет подписанный [UI contract](docs/module-ui-contract.md) для
+декларативных страниц модулей, [модель угроз](docs/module-ui-security.md) и
+[инструкция разработчика](docs/module-ui-development.md). Интерфейс не активируется
+при одном импорте: требуются штатные approval, установка, доверие и runtime.
+[Проверка Sprint 6C.1](docs/sprint-6c1-validation.md) описывает одноразовые интеграционные сценарии.
+
 Sprint 6B добавляет [Python Module SDK](docs/module-sdk.md), signed SDK metadata,
 opt-in persistent SQLite profile и отдельные approved backup/restore/migration
 операции. [Разработка](docs/module-sdk-development.md), [storage](docs/module-storage.md),

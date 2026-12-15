@@ -23,6 +23,7 @@ def load_models() -> None:
     from app.domains.memberships.model import Membership  # noqa: F401
     from app.domains.module_gateway.model import GatewayIdentity, ModuleAPIContract  # noqa: F401
     from app.domains.module_sdk.model import ModuleDataBackup, ModuleSDKContract, ModuleStorageAllocation  # noqa: F401
+    from app.domains.module_ui.model import ModuleUIContract  # noqa: F401
     from app.domains.modules.model import (  # noqa: F401
         ModuleCommand,
         ModuleCompanyScope,

@@ -78,6 +78,7 @@ class Verified:
     core_compatible: bool
     api_contract: dict[str, Any] | None = None
     sdk_contract: dict[str, Any] | None = None
+    ui_contract: dict[str, Any] | None = None
 
     def report(self) -> dict[str, Any]:
         return {
@@ -287,9 +288,11 @@ def verify(path: Path, trust: TrustStore, limits: Limits = Limits()) -> Verified
                         raise PackageError("zip_expansion_limit")
             from app.domains.module_gateway.contracts import read_contract
             from app.domains.module_sdk.contracts import read_sdk_contract
+            from app.domains.module_ui.contracts import read_contract as read_ui_contract
 
             api = read_contract(path, manifest)
             sdk = read_sdk_contract(path, manifest, api)
+            ui = read_ui_contract(path, manifest, api, sdk)
             return Verified(
                 manifest,
                 data,
@@ -301,6 +304,7 @@ def verify(path: Path, trust: TrustStore, limits: Limits = Limits()) -> Verified
                 Range.parse(manifest.compatibility.core).contains(VERSION),
                 api.model_dump() if api else None,
                 sdk.document() if sdk else None,
+                ui.document() if ui else None,
             )
     except (
         OSError,

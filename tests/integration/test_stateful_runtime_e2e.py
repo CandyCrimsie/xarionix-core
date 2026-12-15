@@ -1,6 +1,7 @@
 """Required native rootless E2E. Real SDK/OCI, Core, PostgreSQL, Keycloak and business rows."""
 
 import asyncio
+import hashlib
 import json
 import os
 import subprocess
@@ -19,8 +20,9 @@ from test_module_installations import admin, apply, approve, installed, prepare
 from test_module_installations import installer as installer
 from test_runtime_e2e import live_agent as live_agent
 from test_runtime_e2e import runtime_status, wait_job, wait_stopped
-from test_sprint3 import grant, new_role
+from test_sprint3 import grant, join, new_role
 
+from app.domains.packages.codec import canonical
 from app.domains.packages.storage import Storage
 from scripts.deployment_agent.engine import Engine
 
@@ -203,6 +205,15 @@ async def test_real_stateful_company_data_restart_upgrade_migration_backup_resto
     assert plan["plan"]["module_storage"]["required_profile"] == (
         "module-api-postgres-v1" if backend == "postgresql" else "module-api-stateful-v1"
     )
+    if backend == "postgresql":
+        initial_ui = plan["plan"]["module_ui"]
+        assert initial_ui["sha256"] == hashlib.sha256(canonical(bundle["ui"])).hexdigest()
+        assert initial_ui["previous_sha256"] is None
+        assert initial_ui["changes"]["pages"]["added"] == ["create", "record", "records"]
+        assert initial_ui["changes"]["actions"]["added"] == ["create/save"]
+        assert initial_ui["changes"]["slots"]["added"] == ["quick-create"]
+    else:
+        assert "module_ui" not in plan["plan"]
     approve(actors, plan)
     await apply(installer, bundle, plan)
     installation = installed(actors, module_id)
@@ -249,10 +260,44 @@ async def test_real_stateful_company_data_restart_upgrade_migration_backup_resto
     call = actors["request"]
     a, b = tenants["alice"], tenants["bob"]
 
-    def operation(actor, company, op="items-read", body=None):
+    def operation(actor, company, op="items-read", body=None, *, revision=None):
         return call(
-            actor, "POST", f"/companies/{company}/modules/{module_id}/operations/{op}", json=body or {}
+            actor,
+            "POST",
+            f"/companies/{company}/modules/{module_id}/operations/{op}",
+            json=body or {},
+            headers={"X-Xarionix-UI-Revision": revision} if revision else {},
         )
+
+    def discover(actor="alice"):
+        response = call(actor, "GET", f"/companies/{a}/ui/navigation")
+        assert response.status_code == 200, response.text
+        assert response.headers["Cache-Control"] == "no-store"
+        assert response.json()["company_id"] == a
+        return next((item for item in response.json()["modules"] if item["module_id"] == module_id), None)
+
+    def page(actor, page_id):
+        response = call(actor, "GET", f"/companies/{a}/ui/modules/{module_id}/pages/{page_id}")
+        assert response.headers["Cache-Control"] == "no-store"
+        return response
+
+    def assert_hidden(actor="alice"):
+        assert discover(actor) is None
+        assert page(actor, "record").status_code == 404
+
+    def check_version(value, stale_revision):
+        visible = discover()
+        assert visible["package_sha256"] == value["report"]["package_sha256"]
+        assert visible["revision"] != stale_revision
+        table = page("alice", "records").json()
+        assert table["revision"] == visible["revision"]
+        version = value["manifest"]["module"]["version"]
+        assert table["page"]["title"]["ru"] == f"Записи · {version}"
+        refused = operation("alice", a, "items-create", {"name": "stale-write"}, revision=stale_revision)
+        assert refused.status_code == 409 and refused.json()["detail"]["code"] == "module_ui_revision_changed"
+        current = operation("alice", a, revision=visible["revision"])
+        assert current.status_code == 200 and current.json()["body"]["version"] == version
+        return visible
 
     def values(actor, company):
         result = operation(actor, company)
@@ -275,6 +320,8 @@ async def test_real_stateful_company_data_restart_upgrade_migration_backup_resto
     async def enable_version(value):
         current = installed(actors, module_id)
         assert operation("alice", a).status_code in {403, 404, 409}
+        if backend == "postgresql":
+            assert_hidden()
         plan = prepare(actors, value, "enable", current["generation"])
         approve(actors, plan)
         await apply(installer, value, plan)
@@ -284,7 +331,25 @@ async def test_real_stateful_company_data_restart_upgrade_migration_backup_resto
         return current
 
     try:
+        # Neither owning a company nor administering Core grants module business permissions.
+        assert_hidden()
+        assert call("admin", "GET", f"/companies/{a}/ui/navigation").status_code == 404
+        assert call("machine", "GET", f"/companies/{a}/ui/navigation").status_code == 403
         grant_access()
+        if backend == "postgresql":
+            module_ui = discover()
+            assert len(module_ui["navigation"]) == 3
+            assert len(module_ui["slots"]) == 1
+            assert {item["group"] for item in module_ui["navigation"]} == {
+                "modules",
+                "hello_pg.business",
+                None,
+            }
+            hidden = page("alice", "record")
+            assert hidden.status_code == 200 and hidden.json()["page"]["type"] == "details"
+            assert call("alice", "GET", f"/companies/{b}/ui/navigation").status_code == 404
+        else:
+            assert_hidden()  # SQLite has a signed API and no declared UI.
         deadline = time.monotonic() + 20
         status = operation("alice", a, "status-read")
         while status.status_code in {503, 504} and time.monotonic() < deadline:
@@ -314,6 +379,48 @@ async def test_real_stateful_company_data_restart_upgrade_migration_backup_resto
                 )
             assert created.status_code == 200, created.text  # Never retry an uncertain write.
         assert values("alice", a) == {"A1"} and values("bob", b) == {"B1"}
+        if backend == "postgresql":
+            result = operation("alice", a)
+            item_id = result.json()["body"]["items"][0]["id"]
+            details = operation("alice", a, "item-read", {"id": item_id})
+            assert details.status_code == 200 and details.json()["body"]["item"]["name"] == "A1"
+            assert operation("bob", b, "item-read", {"id": item_id}).status_code != 200
+            guarded = operation("alice", a, revision=module_ui["revision"])
+            assert guarded.status_code == 200, guarded.text
+            stale = operation("alice", a, revision="0" * 64)
+            assert stale.status_code == 409 and stale.json()["detail"]["code"] == "module_ui_revision_changed"
+            member = join(actors, a)
+            read_role = new_role(actors, a, [f"{namespace}.items.read"])
+            assert grant(actors, a, member, read_role["id"]).status_code == 204
+            readonly = discover("carol")
+            assert {p["id"] for p in readonly["pages"]} == {"records", "record"}
+            assert not readonly["slots"] and not readonly["groups"]
+            assert all(link["page"] == "records" for link in readonly["navigation"])
+            assert page("carol", "record").status_code == 200
+            assert page("carol", "create").status_code == 404
+            assert values("carol", a) == {"A1"}
+            denied = operation(
+                "carol", a, "items-create", {"name": "forbidden"}, revision=readonly["revision"]
+            )
+            assert (
+                denied.status_code == 403 and denied.json()["detail"]["code"] == "company_permission_denied"
+            )
+            # Every Gateway attempt reaching dispatch has an operation_finished record, including failures.
+            with managed.sql_connection(stack) as db:
+                assert db.execute(
+                    "SELECT count(*) FROM audit_events WHERE company_id=%s AND actor_user_id=%s "
+                    "AND action='gateway.operation_finished' AND details->>'operation_id'='items-create'",
+                    (a, actors["identities"]["carol"]["user_id"]),
+                ).fetchone() == (0,)
+            assert (
+                call(
+                    "alice", "DELETE", f"/companies/{a}/members/{member}/roles/{read_role['id']}"
+                ).status_code
+                == 204
+            )
+            assert_hidden("carol")
+            assert operation("carol", a, revision=readonly["revision"]).status_code == 403
+            assert values("alice", a) == {"A1"}
         print("Stateful E2E: separate company rows persisted", flush=True)
         if backend == "postgresql":
             info = next(
@@ -367,6 +474,8 @@ print(json.dumps({'postgres_isolation':'passed'}))
         assert operation("alice", b).status_code == 404
         assert operation("alice", a, "items-create", {"name": "bad", "company_id": b}).status_code != 200
         deployment(actors, installation, host, "restart")
+        if backend == "postgresql":
+            restarted_ui = check_version(bundle, module_ui["revision"])
         assert values("alice", a) == {"A1"} and values("bob", b) == {"B1"}
         print("Stateful E2E: restart persistence passed", flush=True)
         key = bundle["path"].parent / "private.key"
@@ -384,15 +493,25 @@ print(json.dumps({'postgres_isolation':'passed'}))
             bundle["storage"],
         )
         update = prepare(actors, compatible, "update", installation["generation"])
+        if backend == "postgresql":
+            changed_ui = update["plan"]["module_ui"]
+            assert changed_ui["previous_sha256"] == initial_ui["sha256"]
+            assert changed_ui["sha256"] == hashlib.sha256(canonical(compatible["ui"])).hexdigest()
+            assert changed_ui["changes"]["pages"]["changed"] == ["records"]
+            assert discover() == restarted_ui  # Import and plan creation cannot activate a new declaration.
         approve(actors, update)
         await apply(installer, compatible, update)
         installation = installed(actors, module_id)
         wait_stopped(actors, installation["id"], "quarantined")
         deployment(actors, installation, host, "upgrade")
         installation = await enable_version(compatible)
+        if backend == "postgresql":
+            compatible_ui = check_version(compatible, restarted_ui["revision"])
         assert values("alice", a) == {"A1"} and values("bob", b) == {"B1"}
         print("Stateful E2E: compatible upgrade persistence passed", flush=True)
         deployment(actors, installation, host, "stop")
+        if backend == "postgresql":
+            assert_hidden()
         migrated = publish(
             actors,
             engine,
@@ -424,16 +543,23 @@ print(json.dumps({'postgres_isolation':'passed'}))
         assert refused.json()["detail"]["code"] == "storage_migration_requires_fresh_backup_and_approval"
         deployment(actors, installation, host, "upgrade", backup=backup, migrate=True)
         installation = await enable_version(migrated)
+        if backend == "postgresql":
+            migrated_ui = check_version(migrated, compatible_ui["revision"])
         print("Stateful E2E: approved schema migration passed", flush=True)
         assert values("alice", a) == {"A1"} and values("bob", b) == {"B1"}
         assert operation("alice", a, "items-create", {"name": "A2"}).status_code == 200
         rollback = prepare(actors, compatible, "rollback", installation["generation"])
+        if backend == "postgresql":
+            assert rollback["plan"]["module_ui"]["sha256"] == changed_ui["sha256"]
+            assert rollback["plan"]["module_ui"]["changes"]["pages"]["changed"] == ["records"]
         approve(actors, rollback)
         await apply(installer, compatible, rollback)
         installation = installed(actors, module_id)
         wait_stopped(actors, installation["id"], "quarantined")
         refused = deployment(actors, installation, host, "rollback", expected=409)
         assert refused.json()["detail"]["code"] == "storage_schema_incompatible"
+        if backend == "postgresql":
+            assert_hidden()
         # Quarantine has already physically stopped the writer. Do not enqueue
         # a redundant ordinary stop that security reconciliation can supersede.
         deployment(actors, installation, host, "restore", backup=backup)
@@ -443,6 +569,10 @@ print(json.dumps({'postgres_isolation':'passed'}))
         assert metadata["allocation"]["retained_epoch_count"] == 1
         deployment(actors, installation, host)
         installation = await enable_version(compatible)
+        if backend == "postgresql":
+            restored_ui = check_version(compatible, migrated_ui["revision"])
+            assert restored_ui["revision"] != compatible_ui["revision"]  # Same package, new generation.
+            assert operation("alice", a, revision=compatible_ui["revision"]).status_code == 409
         print("Stateful E2E: restore into new epoch and compatible rollback passed", flush=True)
         assert values("alice", a) == {"A1"} and values("bob", b) == {"B1"}
         status = runtime_status(actors, installation["id"])
@@ -460,8 +590,15 @@ print(json.dumps({'postgres_isolation':'passed'}))
             for entry in info["Config"]["Env"]
         )
         disabled = prepare(actors, compatible, "disable", installation["generation"])
+        if backend == "postgresql":
+            assert disabled["plan"]["module_ui"]["changes"]["pages"]["removed"] == [
+                "create",
+                "record",
+                "records",
+            ]
         approve(actors, disabled)
         await apply(installer, compatible, disabled)
+        assert_hidden()
         installation = installed(actors, module_id)
         wait_stopped(actors, installation["id"], "quarantined")
         assert operation("alice", a).status_code in {403, 404, 409}
@@ -469,6 +606,7 @@ print(json.dumps({'postgres_isolation':'passed'}))
         uninstall = prepare(actors, compatible, "uninstall", installation["generation"])
         approve(actors, uninstall)
         await apply(installer, compatible, uninstall)
+        assert_hidden()
         retained = admin(actors, "GET", f"/runtime-deployments/{installation['id']}/storage")
         assert (
             retained.status_code == 200

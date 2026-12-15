@@ -271,6 +271,8 @@ async def commit(
             operation_id=str(operation.id),
             generation=inst.generation,
             package_sha256=target.package_sha256,
+            ui_sha256=body.get("module_ui", {}).get("sha256"),
+            previous_ui_sha256=body.get("module_ui", {}).get("previous_sha256"),
             approved_by=str(value.approved_by),
             plan_digest=value.digest,
         )
