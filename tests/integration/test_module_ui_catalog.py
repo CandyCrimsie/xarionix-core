@@ -43,13 +43,16 @@ def test_ui_discovery_rejects_nonmembers_machine_and_anonymous(stack, actors, te
             assert rejected.status_code == 401 and rejected.headers["cache-control"] == "no-store"
 
 
+@pytest.mark.parametrize("with_custom", [False, True])
 async def test_ui_import_immutable_inventory_plan_and_disabled_installation(
-    stack, actors, tenants, installer, bundle, tmp_path
+    stack, actors, tenants, installer, bundle, tmp_path, with_custom
 ):
     folder = bundle["path"].parent
     resources = folder / "distribution/resources"
     manifest = bundle["manifest"]
     ns = manifest["permissions"]["namespace"]
+    manifest["module"]["id"] = "ui-" + ns
+    (folder / "manifest.json").write_bytes(canonical(manifest))
     permission = manifest["permissions"]["definitions"][0]["key"]
     api = {
         "schema_version": 1,
@@ -94,6 +97,60 @@ async def test_ui_import_immutable_inventory_plan_and_disabled_installation(
     sha = hashlib.sha256(raw).hexdigest()
     (resources / "module-api-v1.json").write_bytes(canonical(api))
     (resources / "module-ui-v1.json").write_bytes(raw)
+    if with_custom:
+        identity = {key: ui[key] for key in ("schema_version", "module_id", "namespace", "package_version")}
+        schema = {"type": "object", "additionalProperties": False, "properties": {}, "required": []}
+        sdk = canonical(
+            {
+                **identity,
+                "gateway_protocol": "module-gateway-poll-v1",
+                "api_contract": api,
+                "schemas": {
+                    "list": {
+                        "request": schema,
+                        "response": {
+                            **schema,
+                            "required": ["items"],
+                            "properties": {
+                                "items": {
+                                    "type": "array",
+                                    "maxItems": 20,
+                                    "items": {
+                                        **schema,
+                                        "properties": {"name": {"type": "string", "maxLength": 80}},
+                                        "required": ["name"],
+                                    },
+                                }
+                            },
+                        },
+                    }
+                },
+            }
+        )
+        (resources / "module-sdk-v1.json").write_bytes(sdk)
+        custom = {
+            **identity,
+            "runtime": "isolated-web-v1",
+            "bridge_version": 1,
+            "entrypoint": "index.html",
+            "api_sha256": hashlib.sha256(canonical(api)).hexdigest(),
+            "sdk_sha256": hashlib.sha256(sdk).hexdigest(),
+            "groups": [],
+            "navigation": [],
+            "pages": [
+                {
+                    "id": "topology",
+                    "permission": permission,
+                    "title": title,
+                    "operations": [{"id": "list", "effect": "read"}],
+                }
+            ],
+        }
+        (resources / "module-custom-ui-v1.json").write_bytes(canonical(custom))
+        frontend = resources.parent / "frontend"
+        frontend.mkdir()
+        (frontend / "index.html").write_bytes(b'<script src="main.js"></script>')
+        (frontend / "main.js").write_bytes(b'"use strict";')
     signed = folder / "signed.xpkg"
     pack(
         folder / "distribution",
@@ -132,7 +189,37 @@ async def test_ui_import_immutable_inventory_plan_and_disabled_installation(
     assert review["changes"]["bindings"] == [
         {"id": "devices", "before": None, "after": "list · " + permission}
     ]
-    installs.approve(actors, plan)
+    if with_custom:
+        digest = hashlib.sha256(canonical(custom)).hexdigest()
+        diff = plan["plan"]["custom_ui"]
+        assert diff["sha256"] == digest and diff["asset_count"] == 2
+        assert diff["changes"]["pages"]["added"] == ["topology"]
+        with managed.sql_connection(stack) as db:
+            assert db.execute(
+                "SELECT document, sha256 FROM module_custom_ui_contracts WHERE package_id=%s",
+                (package["id"],),
+            ).fetchone() == (custom, digest)
+            for sql in (
+                "UPDATE module_custom_ui_contracts SET document='{}'",
+                "DELETE FROM module_custom_ui_contracts",
+            ):
+                with pytest.raises(psycopg.errors.CheckViolation):
+                    db.execute(sql + " WHERE package_id=%s", (package["id"],))
+                db.rollback()
+        for data, status in (
+            ({}, 409),
+            ({"custom_ui_sha256": "0" * 64}, 409),
+            ({"custom_ui_sha256": digest}, 200),
+        ):
+            res = installs.admin(
+                actors,
+                "POST",
+                f"/module-install-plans/{plan['id']}/approve",
+                json={"digest": plan["digest"], **data},
+            )
+            assert res.status_code == status, res.text
+    else:
+        installs.approve(actors, plan)
     assert (await installs.apply(installer, bundle, plan))["state"] == "succeeded"
     value = installs.installed(actors, ui["module_id"])
     assert value["status"] == "installed_disabled"

@@ -76,6 +76,9 @@ class Settings(BaseSettings):
     oidc_refresh_cooldown: int = Field(default=10, ge=1, le=60)
     oidc_timeout_seconds: float = Field(default=5, ge=0.1, le=30)
     oidc_leeway_seconds: int = Field(default=15, ge=0, le=60)
+    custom_asset_origin: str | None = None
+    custom_web_origin: str | None = None
+    custom_modules: list[str] = []
     cors_origins: list[str] = []
     docs_enabled: bool = False
     admin_acr_values: list[str] = []
@@ -114,6 +117,27 @@ class Settings(BaseSettings):
             not 1 <= len(value) <= 120 for value in self.admin_acr_values
         ):
             raise ValueError("Administrative ACR allowlist must contain at most 16 bounded exact values")
+        if self.custom_asset_origin or self.custom_web_origin or self.custom_modules:
+            if not self.custom_asset_origin or not self.custom_web_origin:
+                raise ValueError("Both isolated UI origins required")
+            for site in (self.custom_asset_origin, self.custom_web_origin):
+                validate_url(site, development=development)
+                parts = urlsplit(site)
+                if (
+                    parts.path
+                    or not re.fullmatch(r"https?://[a-z0-9.-]+(:[1-9][0-9]{0,4})?", site)
+                    or parts.hostname == "keycloak"
+                ):
+                    raise ValueError("Invalid UI origin")
+            asset = urlsplit(self.custom_asset_origin)
+            for other in (self.custom_web_origin, self.public_url, self.oidc_issuer, *self.cors_origins):
+                peer = urlsplit(other)
+                if asset.hostname == peer.hostname and (
+                    not development
+                    or asset.port == peer.port
+                    or asset.hostname not in {"localhost", "127.0.0.1"}
+                ):
+                    raise ValueError("Dedicated asset site required")
         for origin in self.cors_origins:
             validate_url(origin, development=development)
             if urlsplit(origin).path:

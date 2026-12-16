@@ -12,7 +12,17 @@ from app.domains.module_sdk.contracts import SDK_RESOURCE, SDKContract
 from app.domains.packages.codec import PackageError, canonical, load_json
 from app.domains.packages.schema import Artifact, Digest, Manifest, Namespace, Strict, safe_path
 
-from .contracts import BUILTIN_GROUPS, ICONS, Group, Navigation, Permission, RouteID, Text, UIContract
+from .contracts import (
+    BUILTIN_GROUPS,
+    ICONS,
+    RESERVED_IDS,
+    Group,
+    Navigation,
+    Permission,
+    RouteID,
+    Text,
+    UIContract,
+)
 
 RESOURCE = "payload/resources/module-custom-ui-v1.json"
 PREFIX = "payload/frontend/"
@@ -105,6 +115,15 @@ class CustomUI(Strict):
         ):
             if len(set(items)) != len(items):
                 raise PackageError("custom_duplicate_id")
+        reserved = RESERVED_IDS | {"system", "xarionix-core"}
+        if (
+            self.namespace in reserved
+            or self.module_id in reserved
+            or any(item.id in reserved for item in self.pages)
+            or any(link.id in reserved for link in self.navigation)
+            or any(g.id.rsplit(".", 1)[-1] in reserved for g in self.groups)
+        ):
+            raise PackageError("custom_reserved_id")
         groups = {g.id for g in self.groups}
         if any(not g.startswith(self.namespace + ".") for g in groups):
             raise PackageError("custom_group_invalid")
@@ -139,6 +158,8 @@ def read_custom(
 
     resource = next((a for a in m.artifacts if a.path == RESOURCE), None)
     if resource is None:
+        if any(a.path.startswith(PREFIX) for a in m.artifacts):
+            raise PackageError("custom_declaration_required")
         return None
     if not api or not sdk:
         raise PackageError("custom_sdk_required")

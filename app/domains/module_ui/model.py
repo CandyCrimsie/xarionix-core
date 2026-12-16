@@ -15,3 +15,12 @@ class ModuleUIContract(Base):
     )
     sha256: Mapped[str] = mapped_column(String(64))
     document: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
+class CustomUIContract(Base):
+    __tablename__ = "module_custom_ui_contracts"
+    package_id: Mapped[UUID] = mapped_column(
+        ForeignKey("module_packages.id", ondelete="RESTRICT"), primary_key=True
+    )
+    sha256: Mapped[str] = mapped_column(String(64))
+    document: Mapped[dict[str, Any]] = mapped_column(JSONB)

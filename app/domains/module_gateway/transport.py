@@ -183,6 +183,8 @@ class Relay:
                 v.operation.id,
                 **precondition,
             )
+            if v.guard is not None:
+                await v.guard()
             if current != v:
                 fail(409, "gateway_authorization_changed")
         except HTTPException as error:

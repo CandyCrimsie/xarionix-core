@@ -5,7 +5,7 @@ from fastapi import APIRouter, Request
 from sqlalchemy import func, select
 
 from app.api.v1.dependencies import Ctx, Limit, Offset
-from app.api.v1.installation_schemas import BindInstance, PlanCreate, PlanDigest
+from app.api.v1.installation_schemas import BindInstance, PlanApproval, PlanCreate, PlanDigest
 from app.api.v1.packages import Claims, live_claims, transaction
 from app.core.access import fail, require_platform
 from app.domains.installations import service
@@ -89,12 +89,14 @@ async def refresh_plan(plan_id: UUID, request: Request, claims: Claims) -> dict[
 
 
 @router.post("/module-install-plans/{plan_id}/approve")
-async def approve(plan_id: UUID, payload: PlanDigest, ctx: Ctx) -> dict[str, Any]:
+async def approve(plan_id: UUID, payload: PlanApproval, ctx: Ctx) -> dict[str, Any]:
     await require_platform(ctx, serialize=False)
     value = await service.plan(ctx, plan_id)
     await service.locks(ctx, value.body)
     return service.plan_view(
-        await service.approve(ctx, await service.plan(ctx, plan_id, lock=True), payload.digest)
+        await service.approve(
+            ctx, await service.plan(ctx, plan_id, lock=True), payload.digest, payload.custom_ui_sha256
+        )
     )
 
 

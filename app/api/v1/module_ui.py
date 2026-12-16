@@ -8,6 +8,7 @@ from app.api.v1.dependencies import Ctx
 from app.core.access import fail
 from app.domains.module_ui.contracts import RouteID
 from app.domains.module_ui.discovery import PageProjection, UIProjection, project
+from app.domains.module_ui.isolated import Catalog, catalog
 
 router = APIRouter(prefix="/api/v1/companies/{company_id}/ui", tags=["module-ui"])
 
@@ -32,3 +33,8 @@ async def page(company_id: UUID, module_id: RouteID, page_id: RouteID, ctx: Ctx)
                     page=value,
                 )
     fail(404, "module_ui_page_not_found")
+
+
+@router.get("/isolated")
+async def isolated_navigation(company_id: UUID, ctx: Ctx) -> Catalog:
+    return await catalog(ctx, company_id)

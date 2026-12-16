@@ -126,3 +126,116 @@ def test_bad_identity_is_rejected_before_copying_sources(tmp_path: Path, suffix)
     with pytest.raises(ValueError, match="invalid_demo_identity"):
         prepare(tmp_path / "context", publisher="ui-sample", version="1.1.1", demo="business", suffix=suffix)
     assert not (tmp_path / "context").exists()
+
+
+def test_signed_custom_delivery_and_rights(tmp_path):
+    from app.domains.module_gateway.contracts import APIContract
+    from app.domains.module_ui.assets import asset
+    from app.domains.module_ui.custom import CustomUI
+    from app.domains.module_ui.discovery import UIIdentity
+    from app.domains.module_ui.isolated import filtered
+    from app.domains.packages.storage import Storage
+
+    frontend = tmp_path / "code"
+    frontend.mkdir()
+    (frontend / "index.html").write_bytes(b'<script src="main.js"></script>')
+    (frontend / "main.js").write_bytes(b'"use strict";')
+    app = prepare(tmp_path / "build", publisher="ui-sample", version="1.1.0", demo="business", suffix="demo")
+    manifest = json.loads((app / "manifest.json").read_bytes())
+    package, trust, _, _ = runtime_package(
+        tmp_path / "bundle",
+        publisher="ui-sample",
+        manifest=manifest,
+        module=manifest["module"]["id"],
+        namespace=manifest["permissions"]["namespace"],
+        transform=lambda dist: copy_resources(app, dist / "payload/resources", frontend),
+    )
+    verified = verify(package, trust)
+    validate_runtime(package, verified.manifest)
+    ui = CustomUI.model_validate(verified.custom_contract)
+    api = APIContract.model_validate(verified.api_contract)
+    store = Storage(tmp_path / "store")
+    sha = verified.package_sha256
+    store.publish(package, sha)
+    identity = UIIdentity(
+        module_id=ui.module_id, namespace=ui.namespace, package_sha256=sha, revision="1" * 64
+    )
+    assert filtered(ui, api, frozenset(), identity) is None
+    projection = filtered(ui, api, frozenset([ui.pages[0].permission]), identity)
+    assert [op.id for op in projection.pages[0].operations] == ["items-read"]
+    assert asset(store, sha, verified.manifest, "main.js") == b'"use strict";'
+    for name in (
+        "../main.js",
+        "index.html?secret",
+        "/main.js",
+        "MAIN.JS",
+        "main.js.map",
+        "payload/resources/module-sdk-v1.json",
+    ):
+        with pytest.raises(KeyError):
+            asset(store, sha, verified.manifest, name)
+    blob = store.blob(sha)
+    blob.chmod(0o600)
+    blob.write_bytes(b"corrupted")
+    with pytest.raises(ValueError):
+        asset(store, sha, verified.manifest, "main.js")
+    blob.unlink()
+    blob.symlink_to(package)
+    with pytest.raises(OSError):
+        asset(store, sha, verified.manifest, "main.js")
+
+
+def test_custom_contract_rejects_mismatched_metadata(tmp_path):
+    import copy
+
+    from app.domains.module_gateway.contracts import APIContract
+    from app.domains.module_sdk.contracts import SDKContract
+    from app.domains.module_ui.contracts import UIContract
+    from app.domains.module_ui.custom import CustomUI, read_custom
+
+    frontend = tmp_path / "frontend"
+    frontend.mkdir()
+    (frontend / "index.html").write_bytes(b"<script src='main.js'></script>")
+    (frontend / "main.js").write_bytes(b"void 0")
+    app = prepare(tmp_path / "build", publisher="ui-sample", version="1.1.0", demo="business", suffix="demo")
+    manifest = json.loads((app / "manifest.json").read_bytes())
+    package, trust, _, _ = runtime_package(
+        tmp_path / "bundle",
+        publisher="ui-sample",
+        manifest=manifest,
+        module=manifest["module"]["id"],
+        namespace=manifest["permissions"]["namespace"],
+        transform=lambda dist: copy_resources(app, dist / "payload/resources", frontend),
+    )
+    v = verify(package, trust)
+    api = APIContract.model_validate(v.api_contract)
+    sdk = SDKContract.model_validate(v.sdk_contract)
+    ui = UIContract.model_validate(v.ui_contract)
+    for mutate in (
+        lambda c: c.update(schema_version=2),
+        lambda c: c.update(bridge_version=7),
+        lambda c: c.update(sdk_sha256="0" * 64),
+        lambda c: c.update(api_sha256="0" * 64),
+        lambda c: c.update(namespace="foreign"),
+        lambda c: c["pages"][0].update(id=ui.pages[0].id),
+        lambda c: c["pages"].append(c["pages"][0]),
+        lambda c: c["pages"][0]["operations"][1].pop("confirmation"),
+        lambda c: c["pages"][0]["operations"][0].update(id="absent"),
+        lambda c: c["pages"][0]["operations"][0].update(effect="shell"),
+        lambda c: c["navigation"][0].update(group="administration"),
+        lambda c: c["groups"][0].update(id=c["namespace"] + ".system"),
+        lambda c: c["navigation"][0].update(id="auth"),
+        lambda c: c["navigation"][0].update(permission="foreign.items.read"),
+        lambda c: c["pages"][0].update(permission="core.items.read"),
+    ):
+        data = copy.deepcopy(v.custom_contract)
+        mutate(data)
+        with pytest.raises((ValueError, PackageError)):
+            CustomUI.model_validate(data).bind(v.manifest, api, sdk, ui)
+    without = v.manifest.model_copy(
+        update={
+            "artifacts": [a for a in v.manifest.artifacts if not a.path.endswith("module-custom-ui-v1.json")]
+        }
+    )
+    with pytest.raises(PackageError, match="custom_declaration_required"):
+        read_custom(package, without, api, sdk, ui)

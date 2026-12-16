@@ -17,8 +17,8 @@ from app.domains.installations.model import (
     ModuleInstanceBinding,
 )
 from app.domains.installations.policy import MAX_PINS, PLAN_SECONDS, digest, policy, runtime_mode, transition
-from app.domains.module_ui.model import ModuleUIContract
-from app.domains.module_ui.review import review, summary
+from app.domains.module_ui.model import CustomUIContract, ModuleUIContract
+from app.domains.module_ui.review import custom_review, review, summary
 from app.domains.modules.model import ModuleInstance, ModuleService
 from app.domains.modules.service import connection_state
 from app.domains.packages import reports
@@ -440,7 +440,17 @@ async def snapshot(
     api_metadata = await ctx.session.get(ModuleAPIContract, target.id)
     sdk_metadata = await ctx.session.get(ModuleSDKContract, target.id)
     ui_metadata = await ctx.session.get(ModuleUIContract, target.id)
-    if action == "enable" and ui_metadata is not None and runtime_info["mode"] != "oci_v1":
+    custom = await ctx.session.get(CustomUIContract, target.id)
+    previous_custom = (
+        await ctx.session.get(CustomUIContract, before.id)
+        if before and action not in {"install", "enable"}
+        else None
+    )
+    if (
+        action == "enable"
+        and (ui_metadata is not None or custom is not None)
+        and runtime_info["mode"] != "oci_v1"
+    ):
         blockers.append("module_ui_requires_oci_runtime")
     old_ui_metadata = await ctx.session.get(ModuleUIContract, before.id) if before else None
     effective_ui = None if action in {"disable", "uninstall"} else ui_metadata
@@ -454,6 +464,9 @@ async def snapshot(
     )
     return {
         **review(old_ui_metadata, effective_ui),
+        **custom_review(
+            previous_custom, None if action in {"disable", "uninstall"} else custom, target.manifest
+        ),
         **(
             {
                 "module_storage": {
@@ -574,7 +587,11 @@ async def create_plan(ctx: Context, identifier: UUID, body: dict[str, Any]) -> M
     return value
 
 
-async def approve(ctx: Context, value: ModuleInstallPlan, expected_digest: str) -> ModuleInstallPlan:
+async def approve(
+    ctx: Context, value: ModuleInstallPlan, expected_digest: str, custom_ui_sha256: str | None = None
+) -> ModuleInstallPlan:
+    if value.body.get("custom_ui", {}).get("sha256") != custom_ui_sha256:
+        fail(409, "custom_ui_approval_required")
     if value.digest != expected_digest:
         fail(409, "installation_plan_digest_conflict")
     if value.state == "approved":
@@ -592,6 +609,7 @@ async def approve(ctx: Context, value: ModuleInstallPlan, expected_digest: str) 
         + timedelta(seconds=ctx.config.admin_auth_max_age_seconds),
     )
     value.approval = {
+        **({"custom_ui_sha256": custom_ui_sha256} if custom_ui_sha256 else {}),
         "digest": value.digest,
         "policy": policy(ctx.config),
         "acr": ctx.claims["acr"],
@@ -702,6 +720,22 @@ async def bind(
 async def view(ctx: Context, value: ModuleInstallation) -> dict[str, Any]:
     result = (await views(ctx, [value]))[0]
     ui = await ctx.session.get(ModuleUIContract, value.package_id)
+    custom = await ctx.session.get(CustomUIContract, value.package_id)
+    if custom:
+        from app.domains.module_ui.discovery import available
+        from app.domains.module_ui.isolated import approved
+
+        if not result["current_trust"]:
+            status = "revoked"
+        elif value.module_id not in ctx.config.custom_modules:
+            status = "unsupported"
+        elif value.status != "installed_enabled" or not await approved(ctx, value, custom):
+            status = "disabled"
+        elif not await available(ctx, value, await package(ctx, value.package_id)):
+            status = "unavailable"
+        else:
+            status = "approved"
+        result["custom_ui_state"] = status
     result["module_ui"] = summary(ui)
     if ui:
         from app.domains.module_ui.discovery import available

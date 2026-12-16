@@ -1,5 +1,11 @@
 # Xarionix Core
 
+В Sprint 6C.2 добавлен запуск подписанных страниц модулей на отдельном сайте.
+Начните с [контракта](docs/module-custom-ui-contract.md), затем проверьте
+[выдачу файлов](docs/module-custom-ui-assets.md), [права сессии](docs/module-custom-ui-sessions.md)
+и [ограничения](docs/module-custom-ui-security.md). По умолчанию запуск выключен.
+[Команды проверки](docs/sprint-6c2-validation.md) рассчитаны на одноразовый стенд.
+
 Sprint 6C.1 добавляет подписанный [UI contract](docs/module-ui-contract.md) для
 декларативных страниц модулей, [модель угроз](docs/module-ui-security.md) и
 [инструкция разработчика](docs/module-ui-development.md). Интерфейс не активируется

@@ -2,6 +2,7 @@
 
 import argparse
 import copy
+import hashlib
 import json
 import os
 import re
@@ -206,10 +207,58 @@ def image(app: Path, archive: Path, *, platform: str, version: str, schema: int)
         docker(["image", "rm", tag], timeout=30)
 
 
-def copy_resources(app: Path, destination: Path) -> None:
+def copy_resources(app: Path, destination: Path, frontend: Path | None = None) -> None:
     for name in RESOURCES:
         if (app / name).is_file():
             shutil.copyfile(app / name, destination / name)
+
+    if frontend is not None:
+        declaration = load_json((app / "module-ui-v1.json").read_bytes(), 65536)
+        if frontend.is_symlink() or not frontend.is_dir():
+            raise ValueError("invalid_frontend")
+        output = destination.parent / "frontend"
+        output.mkdir(mode=0o700)
+        for file in frontend.iterdir():
+            if file.is_symlink() or not file.is_file() or file.stat().st_size > 4 * 1024**2:
+                raise ValueError("invalid_frontend_file")
+            shutil.copyfile(file, output / file.name)
+        ns = declaration["namespace"]
+        title = {"ru": "Журнал компании", "en": "Company journal"}
+        group = ns + ".journal"
+        permission = ns + ".items.read"
+        operations: list[dict[str, Any]] = [{"id": "items-read", "effect": "read"}]
+        if declaration["package_version"] == "1.1.0":
+            operations.append(
+                {
+                    "id": "items-create",
+                    "effect": "write",
+                    "confirmation": {"ru": "Добавить запись в журнал?", "en": "Create journal entry?"},
+                }
+            )
+        contract = {
+            k: declaration[k] for k in ("module_id", "namespace", "package_version", "schema_version")
+        }
+        contract.update(
+            runtime="isolated-web-v1",
+            bridge_version=1,
+            entrypoint="index.html",
+            api_sha256=hashlib.sha256((app / RESOURCES[0]).read_bytes()).hexdigest(),
+            sdk_sha256=hashlib.sha256((app / RESOURCES[1]).read_bytes()).hexdigest(),
+            groups=[{"id": group, "title": {"ru": "Аналитика", "en": "Analysis"}, "order": 220}],
+            navigation=[
+                {
+                    "id": "journal",
+                    "group": group,
+                    "title": title,
+                    "icon": "lucideNetwork",
+                    "order": 100,
+                    "page": "journal",
+                    "permission": permission,
+                }
+            ],
+            pages=[{"id": "journal", "permission": permission, "title": title, "operations": operations}],
+        )
+        (destination / "module-custom-ui-v1.json").write_bytes(canonical(contract))
 
 
 def main() -> None:
@@ -227,7 +276,10 @@ def main() -> None:
     parser.add_argument("--platform", choices=("linux/amd64", "linux/arm64"))
     parser.add_argument("--signing-key", type=Path)
     parser.add_argument("--key-id")
+    parser.add_argument("--frontend", type=Path)
     args = parser.parse_args()
+    if args.frontend and (args.demo != "business" or args.metadata_only):
+        parser.error("Для frontend нужна полная сборка business")
     if not args.metadata_only and not (args.platform and args.signing_key and args.key_id):
         parser.error("Для сборки нужны --platform, --signing-key и --key-id")
     try:
@@ -254,7 +306,7 @@ def main() -> None:
                 contract = convert(archive, distribution)
                 if contract["platform"] != args.platform:
                     raise PackageError("demo_platform_mismatch")
-                copy_resources(app, distribution / "payload/resources")
+                copy_resources(app, distribution / "payload/resources", args.frontend)
                 report = pack(
                     distribution / "payload",
                     app / "manifest.json",

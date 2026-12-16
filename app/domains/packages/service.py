@@ -154,6 +154,13 @@ async def publish(ctx: Context, verified: Verified) -> tuple[ModulePackage, bool
         sdk = SDKContract.model_validate(verified.sdk_contract)
         ctx.session.add(ModuleSDKContract(package_id=value.id, sha256=sdk.digest(), document=sdk.document()))
         await ctx.session.flush()
+    if verified.custom_contract is not None:
+        from app.domains.module_ui.custom import RESOURCE
+        from app.domains.module_ui.model import CustomUIContract
+
+        sha = next(a.sha256 for a in verified.manifest.artifacts if a.path == RESOURCE)
+        ctx.session.add(CustomUIContract(package_id=value.id, sha256=sha, document=verified.custom_contract))
+        await ctx.session.flush()
     if verified.ui_contract is not None:
         from app.domains.module_ui.contracts import UIContract
         from app.domains.module_ui.model import ModuleUIContract
@@ -166,9 +173,10 @@ async def publish(ctx: Context, verified: Verified) -> tuple[ModulePackage, bool
 
 
 async def view(ctx: Context, value: ModulePackage, store: TrustStore) -> dict[str, Any]:
-    from app.domains.module_ui.model import ModuleUIContract
-    from app.domains.module_ui.review import summary
+    from app.domains.module_ui.model import CustomUIContract, ModuleUIContract
+    from app.domains.module_ui.review import custom_review, summary
 
+    custom = await ctx.session.get(CustomUIContract, value.id)
     ui = await ctx.session.get(ModuleUIContract, value.id)
     key = await ctx.session.get(PublisherSigningKey, value.signing_key_id)
     if key is None:
@@ -192,6 +200,7 @@ async def view(ctx: Context, value: ModulePackage, store: TrustStore) -> dict[st
         "blob_integrity": "not_checked",
         "core_compatible": Range.parse(manifest.compatibility.core).contains(VERSION),
         "module_ui": summary(ui),
+        **custom_review(None, custom, value.manifest),
         "deployment_ready": False,
         "created_at": value.created_at,
         "verified_at": value.verified_at,

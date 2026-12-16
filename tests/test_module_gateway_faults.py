@@ -285,3 +285,32 @@ async def test_operation_id_policy_is_enforced_before_database(settings):
     with pytest.raises(HTTPException) as error:
         await authorize(None, settings, {"exp": time.time() + 60}, uuid4(), "test-module", "objects-read")
     assert error.value.detail == {"code": "gateway_operation_not_found"}
+
+
+@pytest.mark.parametrize("after_claim", [False, True])
+async def test_closed_ui_frame_blocks_claim_or_late_result(relay, verdict, monkeypatch, after_claim):
+    from dataclasses import replace
+
+    closed = False
+
+    async def current():
+        if closed:
+            raise HTTPException(403, {"code": "frame_expired"})
+
+    async def allow(*args):
+        return verdict
+
+    monkeypatch.setattr("app.domains.module_gateway.transport.authorize", allow)
+    session, task, frame = await offered(relay, replace(verdict, guard=current))
+    if after_claim:
+        await relay.claim(verdict.host_id, session, frame.context.request_id, 1)
+    closed = True
+    with pytest.raises(HTTPException) as rejection:
+        if after_claim:
+            await relay.complete(verdict.host_id, response(frame, session), 1)
+        else:
+            await relay.claim(verdict.host_id, session, frame.context.request_id, 1)
+    assert rejection.value.status_code == 403
+    with pytest.raises(HTTPException) as error:
+        await task
+    assert error.value.status_code == 403 and not relay.pending

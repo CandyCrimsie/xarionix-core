@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from app.domains.module_ui.model import ModuleUIContract
+from app.domains.module_ui.model import CustomUIContract, ModuleUIContract
 
 
 def sections(row: ModuleUIContract | None) -> dict[str, dict[str, Any]]:
@@ -74,4 +74,43 @@ def summary(row: ModuleUIContract | None) -> dict[str, Any] | None:
             }
             for page in doc.get("pages", [])
         ],
+    }
+
+
+def custom_review(
+    before: CustomUIContract | None, after: CustomUIContract | None, manifest: dict[str, Any]
+) -> dict[str, Any]:
+    if not before and not after:
+        return {}
+
+    def indexed(row: CustomUIContract | None) -> dict[str, dict[str, Any]]:
+        document = row.document if row else {}
+        data = {
+            key: {item["id"]: item for item in document.get(key, [])}
+            for key in ("groups", "pages", "navigation")
+        }
+        data["operations"] = {
+            f"{page['id']}/{op['id']}": op for page in data["pages"].values() for op in page["operations"]
+        }
+        return data
+
+    old, new = indexed(before), indexed(after)
+    assets = [a for a in manifest["artifacts"] if a["path"].startswith("payload/frontend/")] if after else []
+    return {
+        "custom_ui": {
+            "sha256": after.sha256 if after else None,
+            "previous_sha256": before.sha256 if before else None,
+            "publisher": manifest["publisher"]["id"],
+            "asset_count": len(assets),
+            "asset_bytes": sum(a["size"] for a in assets),
+            "operations": new["operations"],
+            "changes": {
+                k: {
+                    "added": sorted(new[k].keys() - old[k].keys()),
+                    "removed": sorted(old[k].keys() - new[k].keys()),
+                    "changed": sorted(i for i in old[k].keys() & new[k].keys() if old[k][i] != new[k][i]),
+                }
+                for k in old
+            },
+        }
     }

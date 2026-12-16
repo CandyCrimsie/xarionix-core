@@ -221,7 +221,23 @@ def _validate_runtime(path: Path, manifest: Manifest) -> RuntimeContract:
         sdk = read_sdk_contract(path, manifest, api)
         if sdk is not None:
             expected.add(SDK_RESOURCE)
-        if read_ui_contract(path, manifest, api, sdk) is not None:
+        from app.domains.module_ui.custom import PREFIX as FRONTEND_PREFIX
+        from app.domains.module_ui.custom import (
+            RESOURCE,
+            read_custom,
+        )
+        from app.domains.module_ui.custom import inventory as frontend_inventory
+
+        ui = read_ui_contract(path, manifest, api, sdk)
+        if read_custom(path, manifest, api, sdk, ui):
+            expected.add(RESOURCE)
+            for name, asset in frontend_inventory(manifest.artifacts).items():
+                with archive.open(FRONTEND_PREFIX + name) as stream:
+                    data = stream.read(asset.size + 1)
+                if len(data) != asset.size or hashlib.sha256(data).hexdigest() != asset.sha256:
+                    raise PackageError("custom_asset_integrity_invalid")
+                expected.add(FRONTEND_PREFIX + name)
+        if ui is not None:
             expected.add(UI_RESOURCE)
         if set(inventory) != expected:
             raise PackageError("oci_unexpected_artifact")

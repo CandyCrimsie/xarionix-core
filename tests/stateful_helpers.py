@@ -18,6 +18,7 @@ def stateful_package(
     backend="sqlite",
     demo=None,
     suffix="",
+    frontend=None,
 ):
     folder.mkdir(mode=0o700, parents=True)
     app = prepare(
@@ -36,7 +37,7 @@ def stateful_package(
     path, trust, report, contract = runtime_package(
         folder / "package",
         source=archive,
-        transform=lambda distribution: copy_resources(app, distribution / "payload/resources"),
+        transform=lambda distribution: copy_resources(app, distribution / "payload/resources", frontend),
         module=manifest["module"]["id"],
         namespace=namespace,
         publisher=publisher,

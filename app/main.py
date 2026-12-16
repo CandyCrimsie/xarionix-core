@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
+from app.api.v1.custom_ui import router as custom_router
 from app.api.v1.deployments import router as deployments_router
 from app.api.v1.installations import router as installations_router
 from app.api.v1.module_gateway import router as gateway_router
@@ -30,6 +31,8 @@ from app.core.database import create_database, database_ready
 from app.core.logging import configure_logging
 from app.core.module_body_limit import ModuleBodyLimit
 from app.domains.module_gateway.transport import Relay
+from app.domains.module_ui.assets import serve
+from app.domains.module_ui.frames import Frames
 from app.domains.packages.codec import PackageError
 from app.integrations.keycloak.oidc import OIDCVerifier
 from app.version import VERSION
@@ -49,6 +52,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         engine, sessions = create_database(config)
         app.state.engine, app.state.sessions = engine, sessions
+        app.state.frames = Frames()
+        app.state.asset_capacity = asyncio.Semaphore(4)
         app.state.gateway = Relay(config, sessions)
         try:
             async with httpx.AsyncClient(
@@ -121,6 +126,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def request_context(request: Request, call_next: RequestResponseEndpoint) -> Response:
+        isolated = await serve(request)
+        if isolated is not None:
+            return isolated
         supplied = request.headers.get("X-Request-ID", "")
         request_id = supplied if re.fullmatch(r"[A-Za-z0-9_-]{8,64}", supplied) else uuid.uuid4().hex
         request.state.request_id = request_id
@@ -166,5 +174,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(installations_router)
     app.include_router(gateway_router)
     app.include_router(module_ui_router)
+    app.include_router(custom_router)
     app.include_router(deployments_router)
     return app

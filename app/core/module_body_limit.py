@@ -36,6 +36,11 @@ class ModuleBodyLimit:
             scope["path"].startswith("/api/v1/module-gateway/")
             or (
                 scope["path"].startswith("/api/v1/companies/")
+                and "/ui/" in scope["path"]
+                and scope["method"] == "POST"
+            )
+            or (
+                scope["path"].startswith("/api/v1/companies/")
                 and "/modules/" in scope["path"]
                 and "/operations/" in scope["path"]
             )

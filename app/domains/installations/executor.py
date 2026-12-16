@@ -61,6 +61,7 @@ async def approved_context(session: AsyncSession, config: Settings, value: Modul
         or value.approved_by is None
         or value.approved_identity_id is None
         or value.approval is None
+        or value.approval.get("custom_ui_sha256") != value.body.get("custom_ui", {}).get("sha256")
         or value.approval.get("digest") != value.digest
         or value.approval.get("policy") != policy(config)
         or digest(value.body) != value.digest

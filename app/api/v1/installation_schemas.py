@@ -19,6 +19,10 @@ class PlanDigest(Input):
     digest: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class PlanApproval(PlanDigest):
+    custom_ui_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+
 class BindInstance(Input):
     instance_id: UUID | None
     package_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")

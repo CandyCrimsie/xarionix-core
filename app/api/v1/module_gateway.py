@@ -13,7 +13,7 @@ from app.core.access import audit, fail, require_platform
 from app.core.authentication import verified_claims, verified_gateway_claims
 from app.domains.audit.model import AuditEvent
 from app.domains.deployments.model import DeploymentHost
-from app.domains.module_gateway.authorization import authorize, gateway_host
+from app.domains.module_gateway.authorization import Verdict, authorize, gateway_host
 from app.domains.module_gateway.contracts import Correlation, Frame, Poll, Result, SessionOpen
 from app.domains.module_gateway.model import GatewayIdentity
 from app.domains.module_gateway.transport import Relay
@@ -104,6 +104,12 @@ async def operation(
 ) -> dict[str, Any]:
     config, sessions = request.app.state.settings, request.app.state.sessions
     verdict = await authorize(sessions, config, claims, company_id, module_id, operation_id, ui_revision)
+    return await dispatch(request, verdict, body)
+
+
+async def dispatch(request: Request, verdict: Verdict, body: dict[str, Any]) -> dict[str, Any]:
+    sessions = request.app.state.sessions
+    company_id, operation_id = verdict.company_id, verdict.operation.id
     status = 200
     relay: Relay = request.app.state.gateway
     identifier = uuid4()

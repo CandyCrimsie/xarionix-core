@@ -78,6 +78,7 @@ class Verified:
     core_compatible: bool
     api_contract: dict[str, Any] | None = None
     sdk_contract: dict[str, Any] | None = None
+    custom_contract: dict[str, Any] | None = None
     ui_contract: dict[str, Any] | None = None
 
     def report(self) -> dict[str, Any]:
@@ -295,7 +296,7 @@ def verify(path: Path, trust: TrustStore, limits: Limits = Limits()) -> Verified
             from app.domains.module_ui.custom import read_custom
 
             ui = read_ui_contract(path, manifest, api, sdk)
-            read_custom(path, manifest, api, sdk, ui)
+            custom = read_custom(path, manifest, api, sdk, ui)
             return Verified(
                 manifest,
                 data,
@@ -307,6 +308,7 @@ def verify(path: Path, trust: TrustStore, limits: Limits = Limits()) -> Verified
                 Range.parse(manifest.compatibility.core).contains(VERSION),
                 api.model_dump() if api else None,
                 sdk.document() if sdk else None,
+                custom.model_dump(exclude_unset=True) if custom else None,
                 ui.document() if ui else None,
             )
     except (
