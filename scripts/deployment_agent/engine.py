@@ -9,6 +9,7 @@ import stat
 import tarfile
 import time
 from collections.abc import Callable, Iterator
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,8 @@ from scripts.deployment_agent.storage import (
     validate_configuration,
     volume_name,
 )
+
+_business_deadline: ContextVar[float | None] = ContextVar("business_deadline", default=None)
 
 
 class EngineFailure(Exception):
@@ -111,6 +114,17 @@ class Engine:
 
     def business(self, job: Delivery, frame: Dispatch) -> dict[str, Any]:
         """Only an independently verified, locally acknowledged signed runtime is callable."""
+        budget = (frame.context.deadline - datetime.now(UTC)).total_seconds()
+        if not 0 < budget <= 15:
+            raise EngineFailure("module_timeout")
+        deadline = time.monotonic() + budget
+        token = _business_deadline.set(deadline)
+        try:
+            return self._business(job, frame, deadline)
+        finally:
+            _business_deadline.reset(token)
+
+    def _business(self, job: Delivery, frame: Dispatch, deadline: float) -> dict[str, Any]:
         contract = job.api_contract
         context = frame.context
         op = (
@@ -136,23 +150,15 @@ class Engine:
             job.storage is None or context.installation_generation != job.installation_generation
         ):
             raise EngineFailure("runtime_binding_changed")
-        matches = [
-            r
-            for r in self.owned(job)
-            if r.get("Labels", {}).get("io.xarionix.deployment.image") == frame.image_digest
-        ]
-        if job.profile in {"module-api-stateful-v1", "module-api-postgres-v1"}:
-            matches = [
-                row
-                for row in matches
-                if (self.inspect(row["Id"]) or {}).get("State", {}).get("Running") is True
-            ]
+        matches = []
+        for candidate in self.owned(job):
+            if candidate.get("Labels", {}).get("io.xarionix.deployment.image") == frame.image_digest:
+                info = self.inspect(candidate["Id"])
+                if info and info.get("State", {}).get("Running") is True:
+                    matches.append((candidate["Id"], info))
         if len(matches) != 1:
             raise EngineFailure("runtime_binding_changed")
-        identifier = matches[0]["Id"]
-        info = self.inspect(identifier)
-        if not info or not info.get("State", {}).get("Running"):
-            raise EngineFailure("module_unavailable")
+        identifier, info = matches[0]
         self.constraints(info, job)
         if (
             job.profile in {"module-api-stateful-v1", "module-api-postgres-v1"}
@@ -177,7 +183,11 @@ class Engine:
             raise EngineFailure("module_unavailable")
         try:
             response = exchange(
-                self.socket, value["Id"], frame.model_dump_json().encode(), seconds, frame.response_max_bytes
+                self.socket,
+                value["Id"],
+                frame.model_dump_json().encode(),
+                deadline - time.monotonic(),
+                frame.response_max_bytes,
             )
             status = self.call("GET", "/exec/" + value["Id"] + "/json")
             if not status or status.get("Running") is not False or status.get("ExitCode") != 0:
@@ -194,10 +204,20 @@ class Engine:
             raise EngineFailure("module_response_invalid") from None
 
     def call(self, method: str, path: str, **kwargs: Any) -> Any:
+        deadline = _business_deadline.get()
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise EngineFailure("module_timeout")
+            kwargs["timeout"] = httpx.Timeout(
+                remaining, connect=min(remaining, 1.0), pool=min(remaining, 0.5)
+            )
         try:
             with self.client.stream(method, path, **kwargs) as response:
                 data = bytearray()
                 for chunk in response.iter_bytes(16384):
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise EngineFailure("module_timeout")
                     if len(data) + len(chunk) > 524288:
                         raise EngineFailure("engine_response_limit")
                     data.extend(chunk)
@@ -255,6 +275,8 @@ class Engine:
                             raise EngineFailure("engine_image_load_failed")
                     return {}
                 return json.loads(data)
+        except httpx.TimeoutException:
+            raise EngineFailure("module_timeout" if deadline is not None else "engine_unavailable") from None
         except (httpx.HTTPError, ValueError, TypeError):
             raise EngineFailure("engine_transport_or_protocol") from None
 

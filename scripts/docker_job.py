@@ -55,6 +55,7 @@ REPORTS = {
     "trivy-stateful-runtime.json",
     "trivy-postgresql-runtime.json",
     "trivy-postgresql-policy.json",
+    "trivy-coordination.json",
     "docker-job.json",
 }
 DIST = {"core-image.tar", "image.json"}

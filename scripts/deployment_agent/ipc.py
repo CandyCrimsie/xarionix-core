@@ -47,6 +47,8 @@ def exchange(path: Path, exec_id: str, frame: bytes, timeout: float, maximum: in
     """Engine API hijack (not a generic tunnel). Exact fixed exec ID, one bounded frame."""
     if not re.fullmatch(r"[0-9a-f]{64}", exec_id) or len(frame) > 72000:
         raise ValueError("ipc_binding_invalid")
+    if timeout <= 0:
+        raise TimeoutError("ipc_deadline")
     deadline = time.monotonic() + timeout
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
 
@@ -83,6 +85,10 @@ def exchange(path: Path, exec_id: str, frame: bytes, timeout: float, maximum: in
             header.extend(byte)
         if bytes(header).split(b"\r\n", 1)[0] != b"HTTP/1.1 101 UPGRADED":
             raise ValueError("ipc_upgrade_required")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("ipc_deadline")
+        connection.settimeout(remaining)
         connection.sendall(struct.pack("!I", len(frame)) + frame)
         connection.shutdown(socket.SHUT_WR)
         output = bytearray()

@@ -207,6 +207,23 @@ def managed_stack(tmp_path_factory):
     setup.atomic_write(realm_path, json.dumps(realm), 0o644)
     definition = yaml.safe_load((ROOT / "compose.dev.yaml").read_text())
     services = definition["services"]
+    from scripts.coordination_config import configuration
+
+    coordination_path = folder / "valkey.conf"
+    setup.atomic_write(
+        coordination_path,
+        configuration(
+            config["COORDINATION_NAMESPACE"],
+            config["COORDINATION_PASSWORD"],
+            config["COORDINATION_HEALTH_PASSWORD"],
+        ),
+        0o644,
+    )
+    services["coordination"]["volumes"][0]["source"] = str(coordination_path)
+    coordination_port = free_port()
+    # The standalone external-mode test runs outside Docker.
+    services["coordination"]["ports"] = [f"127.0.0.1:{coordination_port}:6379"]
+    services["coordination"]["networks"].append("coordination-test-access")
     for name in ("core", "migrate"):
         services[name]["image"] = image
         if name == "core":
@@ -216,6 +233,7 @@ def managed_stack(tmp_path_factory):
             "XARIONIX_OIDC_ISSUER": issuer,
             "XARIONIX_ADMIN_ACR_VALUES": '["test-step-up"]',
             "XARIONIX_ADMIN_AUTH_MAX_AGE_SECONDS": "300",
+            "XARIONIX_CORE_WORKERS": "2",
             "XARIONIX_MODULES_CHECK_IN_SECONDS": "1",
             "XARIONIX_MODULES_LEASE_SECONDS": "5",
         }
@@ -232,9 +250,11 @@ def managed_stack(tmp_path_factory):
     for volume in definition["volumes"]:
         definition["volumes"][volume] = {"labels": {"io.xarionix.test.job-id": job}}
     definition["networks"] = {
-        name: {"labels": {"io.xarionix.test.job-id": job}} for name in ("default", "agent")
+        name: {"labels": {"io.xarionix.test.job-id": job}} for name in ("default", "agent", "coordination")
     }
-    services["core"]["networks"] = ["default", "agent"]
+    definition["networks"]["coordination"]["internal"] = True
+    definition["networks"]["coordination-test-access"] = {"labels": {"io.xarionix.test.job-id": job}}
+    services["core"]["networks"] = ["default", "agent", "coordination"]
     services["keycloak"]["networks"] = ["default", "agent"]
     compose_path, env_path = folder / "compose.yaml", folder / ".env"
     setup.atomic_write(compose_path, yaml.safe_dump(definition))
@@ -462,6 +482,7 @@ def managed_stack(tmp_path_factory):
                 "issuer": issuer,
                 "client_secret": client_secret,
                 "postgres_port": postgres_port,
+                "coordination_port": coordination_port,
                 "execute": execute,
                 "legacy_id": legacy_id,
                 "upgrade_snapshot": snapshot,
@@ -660,6 +681,10 @@ async def test_external_mode_with_real_provider_and_concurrent_identity_provisio
         keycloak_mode="external",
         public_url=stack["config"]["PUBLIC_URL"],
         oidc_issuer=stack["issuer"],
+        coordination_host="127.0.0.1",
+        coordination_port=stack["coordination_port"],
+        coordination_password=stack["config"]["COORDINATION_PASSWORD"],
+        coordination_namespace=stack["config"]["COORDINATION_NAMESPACE"],
         db_host="localhost",
         db_port=stack["postgres_port"],
         db_password=stack["config"]["DB_PASSWORD"],
@@ -705,11 +730,16 @@ def actors(stack):
     identities = {}
     for label in ("alice", "bob", "carol", "admin", "machine", "dave"):
         with httpx.Client(base_url=stack["config"]["PUBLIC_URL"], timeout=20, trust_env=False) as client:
-            response = client.get(
-                "/api/v1/me", headers={"Authorization": "Bearer " + token(stack, "integration-" + label)}
-            )
-            assert response.status_code == 200
-            identities[label] = response.json()
+            headers = {"Authorization": "Bearer " + token(stack, "integration-" + label)}
+
+            def resolve_identity_after_restart(headers=headers):
+                # With two workers, readiness on one does not mean the other
+                # has finished its local JWKS cooldown after Keycloak restarts.
+                response = client.get("/api/v1/me", headers=headers)
+                assert response.status_code == 200
+                return response.json()
+
+            identities[label] = poll(resolve_identity_after_restart, timeout=20)
         stack["execute"](
             [
                 "exec",

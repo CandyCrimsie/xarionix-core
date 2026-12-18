@@ -1,7 +1,6 @@
 """Authenticated host control plane, separate from the opaque code grant."""
 
 import time
-from dataclasses import replace
 from typing import Any
 from uuid import UUID
 
@@ -13,7 +12,8 @@ from app.api.v1.module_gateway import Human, dispatch
 from app.core.access import fail
 from app.domains.module_gateway.authorization import authorize
 from app.domains.module_ui.contracts import RouteID
-from app.domains.module_ui.frames import Frame, Frames, checked
+from app.domains.module_ui.frame_authority import FrameAuthority, FrameDescriptor
+from app.domains.module_ui.frames import checked
 from app.domains.module_ui.isolated import catalog
 from app.domains.packages.schema import Digest, Strict
 
@@ -44,20 +44,22 @@ async def launch(
     for module in result.modules:
         for page in module.pages:
             if page.id == page_id and module.revision == payload.revision:
-                frame = Frame(
-                    ctx.user.id,
-                    {k: ctx.claims[k] for k in ("iss", "sub", "sid", "exp") if k in ctx.claims},
-                    company_id,
-                    module_id,
-                    page,
-                    module.revision,
-                    module.package_sha256,
-                    min(time.time() + 300, float(ctx.claims["exp"])),
+                frame = FrameDescriptor(
+                    actor=ctx.user.id,
+                    issuer=ctx.claims["iss"],
+                    subject=ctx.claims["sub"],
+                    sid=ctx.claims.get("sid"),
+                    company=company_id,
+                    module=module_id,
+                    page=page.id,
+                    revision=module.revision,
+                    digest=module.package_sha256,
+                    expires=min(time.time() + 300, float(ctx.claims["exp"])),
                 )
-                request.app.state.frames.open(frame)
+                handle, grant = await request.app.state.frames.open(frame)
                 return {
-                    "session": frame.key,
-                    "entry": f"{ctx.config.custom_asset_origin}/assets/{frame.grant}/index.html",
+                    "session": handle,
+                    "entry": f"{ctx.config.custom_asset_origin}/assets/{grant}/index.html",
                     "expires": int(frame.expires),
                     "revision": frame.revision,
                     "bridge_version": 1,
@@ -67,39 +69,34 @@ async def launch(
 
 @router.post("/frames/close")
 async def close(company_id: UUID, payload: Reference, request: Request, claims: Human) -> dict[str, bool]:
-    frames: Frames = request.app.state.frames
-    frame = frames.items.get(payload.session)
-    if frame:
-        frame.match(company_id, claims)
-        frame.closed = True
-        frames.items.pop(frame.key, None)
+    frames: FrameAuthority = request.app.state.frames
+    await frames.close(payload.session, company_id, claims)
     return {"closed": True}
 
 
 @router.post("/frames/invoke")
 async def invoke(company_id: UUID, payload: Invoke, request: Request, claims: Human) -> dict[str, Any]:
     state = request.app.state
-    frames: Frames = state.frames
-    frame = frames.acquire(payload.session, company_id, claims)
+    frames: FrameAuthority = state.frames
+    reference = await frames.acquire(payload.session, company_id, claims)
     try:
-        _, schemas = await frame.current(state)
+        frame, page, _, schemas = await frames.current(state, reference.key, reference.lease)
         op = payload.operation
-        if not any(item.id == op for item in frame.page.operations):
+        if not any(item.id == op for item in page.operations):
             fail(403, "frame_operation_denied")
         checked(payload.body, schemas[op]["request"])
         verdict = await authorize(state.sessions, state.settings, claims, company_id, frame.module, op)
         if verdict.actor_id != frame.actor or verdict.package_sha256 != frame.digest:
             fail(403, "frame_scope")
-        token = frame.ticket(op, payload.request_id, payload.body, payload.prepare, payload.proof)
+        token = await frames.ticket(
+            reference, page, op, payload.request_id, payload.body, payload.prepare, payload.proof
+        )
         if token:
             return {"proof": token}
 
-        async def guard() -> None:
-            await frame.current(state)
-
-        result = await dispatch(request, replace(verdict, guard=guard), payload.body)
-        await guard()
+        result = await dispatch(request, verdict, payload.body, frame=reference)
+        await frames.current(state, reference.key, reference.lease)
         checked(result["body"], schemas[op]["response"], response_company=company_id)
         return result
     finally:
-        frame.busy = False
+        await frames.release(reference)

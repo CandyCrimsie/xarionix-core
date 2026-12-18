@@ -23,8 +23,8 @@ def create_database(settings: Settings) -> tuple[AsyncEngine, async_sessionmaker
     engine = create_async_engine(
         url,
         pool_pre_ping=True,
-        pool_size=5,
-        max_overflow=10,
+        pool_size=min(5, settings.db_connection_budget // settings.core_workers),
+        max_overflow=max(0, settings.db_connection_budget // settings.core_workers - 5),
         hide_parameters=True,
         echo=False,
         pool_timeout=5,

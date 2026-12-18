@@ -27,12 +27,13 @@ from app.api.v1.rbac import router as rbac_router
 from app.api.v1.routes import router
 from app.api.v1.tenants import router as tenants_router
 from app.core.config import Settings
+from app.core.coordination import Coordinator
 from app.core.database import create_database, database_ready
 from app.core.logging import configure_logging
 from app.core.module_body_limit import ModuleBodyLimit
 from app.domains.module_gateway.transport import Relay
 from app.domains.module_ui.assets import serve
-from app.domains.module_ui.frames import Frames
+from app.domains.module_ui.frame_authority import FrameAuthority
 from app.domains.packages.codec import PackageError
 from app.integrations.keycloak.oidc import OIDCVerifier
 from app.version import VERSION
@@ -52,9 +53,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         engine, sessions = create_database(config)
         app.state.engine, app.state.sessions = engine, sessions
-        app.state.frames = Frames()
-        app.state.asset_capacity = asyncio.Semaphore(4)
-        app.state.gateway = Relay(config, sessions)
+        coordination = Coordinator.connect(
+            config.coordination_host,
+            config.coordination_port,
+            config.coordination_username,
+            config.coordination_password.get_secret_value(),
+            config.coordination_namespace,
+        )
+        app.state.coordination = coordination
+        app.state.frames = FrameAuthority(coordination)
+        app.state.asset_capacity = asyncio.Semaphore(max(1, 4 // config.core_workers))
+        app.state.gateway = Relay(config, sessions, coordination, app.state.frames)
         try:
             async with httpx.AsyncClient(
                 verify=ssl.create_default_context(),
@@ -67,7 +76,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await app.state.oidc.ready()
                 yield
         finally:
-            app.state.gateway.close()
+            await app.state.gateway.close()
+            await coordination.close()
             await engine.dispose()
 
     app = FastAPI(
@@ -81,7 +91,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = config
     app.add_middleware(
         ModuleBodyLimit,
-        gateway_ingress=config.gateway_ingress,
+        gateway_ingress=max(1, config.gateway_ingress // config.core_workers),
         gateway_body_seconds=config.gateway_body_seconds,
     )
 
@@ -158,10 +168,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/health/ready", include_in_schema=False)
     async def ready() -> JSONResponse:
-        database_ok, identity_ok = await asyncio.gather(
-            database_ready(app.state.engine), app.state.oidc.ready()
+        database_ok, identity_ok, coordination_ok = await asyncio.gather(
+            database_ready(app.state.engine), app.state.oidc.ready(), app.state.coordination.ready()
         )
-        healthy = database_ok and identity_ok
+        healthy = database_ok and identity_ok and coordination_ok
         return JSONResponse(
             {"status": "ready" if healthy else "not_ready"}, status_code=200 if healthy else 503
         )

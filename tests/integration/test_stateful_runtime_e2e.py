@@ -357,6 +357,36 @@ async def test_real_stateful_company_data_restart_upgrade_migration_backup_resto
             await asyncio.sleep(0.2)
             status = operation("alice", a, "status-read")
         assert status.status_code == 200, status.text
+        if backend == "postgresql" and os.environ.get("XARIONIX_GATEWAY_BENCHMARK") in {"before", "after"}:
+            import threading
+
+            from gateway_benchmark import measure
+
+            token_lock = threading.Lock()
+            credential = {"value": "", "until": 0.0}
+            with httpx.Client(
+                base_url=stack["config"]["PUBLIC_URL"], timeout=20, trust_env=False
+            ) as benchmark_client:
+
+                def prepare_benchmark():
+                    with token_lock:
+                        if time.monotonic() >= credential["until"]:
+                            credential["value"] = managed.token(stack, "integration-alice")
+                            credential["until"] = time.monotonic() + 120
+                        bearer = credential["value"]
+
+                    def perform(actor, company, op, body):
+                        return benchmark_client.post(
+                            f"/api/v1/companies/{company}/modules/{module_id}/operations/{op}",
+                            json=body,
+                            headers={"Authorization": "Bearer " + bearer},
+                        )
+
+                    return perform
+
+                operation.prepare = prepare_benchmark
+                await asyncio.to_thread(measure, operation, a, engine)
+            return  # Dedicated measurement; ordinary runs still execute the entire lifecycle below.
         for actor, company, name in (("alice", a, "A1"), ("bob", b, "B1")):
             created = operation(actor, company, "items-create", {"name": name})
             if created.status_code != 200:

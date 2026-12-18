@@ -27,6 +27,8 @@ GENERATED = ROOT / "deploy/generated"
 SECRETS = (
     "DB_PASSWORD",
     "DB_BOOTSTRAP_PASSWORD",
+    "COORDINATION_PASSWORD",
+    "COORDINATION_HEALTH_PASSWORD",
     "KC_DB_PASSWORD",
     "KC_DB_BOOTSTRAP_PASSWORD",
     "KC_ADMIN_PASSWORD",
@@ -39,6 +41,9 @@ DEFAULTS = {
     "MODULES_AUDIENCE": "xarionix-core-modules",
     "DEPLOYMENT_AUDIENCE": "xarionix-core-deployment",
     "GATEWAY_AUDIENCE": "xarionix-core-gateway",
+    "CORE_WORKERS": "1",
+    "DB_CONNECTION_BUDGET": "20",
+    "COORDINATION_NAMESPACE": "xarionix-core",
     "GATEWAY_REQUEST_BYTES": "65536",
     "GATEWAY_RESPONSE_BYTES": "1048576",
     "GATEWAY_JSON_DEPTH": "16",
@@ -382,9 +387,20 @@ def validate(config: dict[str, str], *, development: bool = False) -> None:
             raise ValueError()
     except (ValueError, TypeError):
         raise SetupError("invalid", "XARIONIX_ADMIN_ACR_VALUES") from None
-    for key in SECRETS if mode == "managed" else SECRETS[:2]:
+    for key in SECRETS if mode == "managed" else SECRETS[:4]:
         if not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", config.get(key, "")):
             raise SetupError("invalid", f"XARIONIX_{key}")
+    if config["COORDINATION_PASSWORD"] == config["COORDINATION_HEALTH_PASSWORD"] or not re.fullmatch(
+        r"[a-z0-9-]{8,64}", config.get("COORDINATION_NAMESPACE", "xarionix-core")
+    ):
+        raise SetupError("invalid", "XARIONIX_COORDINATION_NAMESPACE / credentials")
+    try:
+        workers = int(config.get("CORE_WORKERS", "1"))
+        budget = int(config.get("DB_CONNECTION_BUDGET", "20"))
+        if not (1 <= workers <= 4 and max(4, workers * 2) <= budget <= 60):
+            raise ValueError()
+    except ValueError:
+        raise SetupError("invalid", "XARIONIX_CORE_WORKERS / DB_CONNECTION_BUDGET") from None
     if mode == "external" and config.get("OIDC_BACKCHANNEL"):
         raise SetupError("invalid", "XARIONIX_OIDC_BACKCHANNEL")
     if mode == "managed":
@@ -627,6 +643,7 @@ def prepare(config: dict[str, str]) -> None:
             if os.getuid() == 0:
                 os.chown(destination, int(config["NGINX_UID"]), int(config["NGINX_UID"]))
     atomic_write(GENERATED / "nginx.conf", nginx(config), 0o644)
+    prepare_coordination(config)
     if config["KEYCLOAK_MODE"] == "managed":
         atomic_write(GENERATED / "xarionix-realm.json", json.dumps(realm(config), indent=2) + "\n", 0o644)
 
@@ -731,7 +748,7 @@ def interactive_config(language: str) -> dict[str, str]:
                 Path(ask(f"{prefix}_{item}", language)).expanduser().resolve()
             )
     print(message("database", language))
-    for key in SECRETS if config["KEYCLOAK_MODE"] == "managed" else SECRETS[:2]:
+    for key in SECRETS if config["KEYCLOAK_MODE"] == "managed" else SECRETS[:4]:
         config[key] = secrets.token_hex(32)
     return config
 
@@ -749,6 +766,11 @@ def install(args: argparse.Namespace, language: str) -> None:
     else:
         config = interactive_config(language)
     config["INSTALL_LANGUAGE"] = language
+    # Fill only the new credentials during a coordinated upgrade.
+    # Existing dotenv replacement still follows its confirmation/backup path.
+    for key in ("COORDINATION_PASSWORD", "COORDINATION_HEALTH_PASSWORD"):
+        if key not in config:
+            config[key] = secrets.token_hex(32)
     validate(config)
     changed = not target.exists() or read_env(target) != config
     if target.exists() and changed and not args.replace_config:
@@ -779,7 +801,7 @@ def install(args: argparse.Namespace, language: str) -> None:
     run(command + ["config", "--quiet"])
     check_ports(command)
     print(message("start", language))
-    infrastructure = ["postgres", "nginx"]
+    infrastructure = ["postgres", "nginx", "coordination"]
     if config["KEYCLOAK_MODE"] == "managed":
         infrastructure += ["keycloak-postgres", "keycloak"]
     # Core and migrate share the locally built image; never pull it from a public registry.
@@ -796,6 +818,20 @@ def install(args: argparse.Namespace, language: str) -> None:
     print(message("admin" if config["KEYCLOAK_MODE"] == "managed" else "external", language))
     if config["KEYCLOAK_MODE"] == "managed":
         print(message("existing_realm", language))
+
+
+def prepare_coordination(config: dict[str, str]) -> None:
+    from scripts.coordination_config import configuration
+
+    atomic_write(
+        GENERATED / "valkey.conf",
+        configuration(
+            config.get("COORDINATION_NAMESPACE", "xarionix-core"),
+            config["COORDINATION_PASSWORD"],
+            config["COORDINATION_HEALTH_PASSWORD"],
+        ),
+        0o644,
+    )
 
 
 def dev_config(language: str) -> None:
@@ -816,8 +852,14 @@ def dev_config(language: str) -> None:
         }
         for key in SECRETS:
             config[key] = secrets.token_hex(32)
+    updated = not path.exists()
+    for key in ("COORDINATION_PASSWORD", "COORDINATION_HEALTH_PASSWORD"):
+        if key not in config:
+            config[key] = secrets.token_hex(32)
+            updated = True
     validate(config, development=True)
-    if not path.exists():
+    prepare_coordination(config)
+    if updated:
         atomic_write(path, env_text(config))
     atomic_write(GENERATED / "dev-realm.json", json.dumps(realm(config, development=True), indent=2), 0o644)
     print(message("dev", language))

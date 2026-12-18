@@ -56,14 +56,14 @@ def test_compose_cli_validates_both_modes_without_daemon(tmp_path):
         "KEYCLOAK_PUBLIC_URL": "https://auth.example.test",
         "OIDC_ISSUER": "https://auth.example.test/realms/xarionix",
         "OIDC_BACKCHANNEL": "http://keycloak:8080/realms/xarionix",
-        **{key: "test-only-not-a-real-secret-0123456789" for key in setup.SECRETS},
+        **{key: "test-only-not-a-real-secret-0123456789-" + key for key in setup.SECRETS},
     }
     path = tmp_path / ".env"
     setup.atomic_write(path, setup.env_text(config))
     command = setup.compose(config, path)
     managed = json.loads(setup.run(command + ["config", "--format", "json"]).stdout)
     assert "keycloak" in managed["services"]
-    assert set(managed["services"]["core"]["depends_on"]) == {"keycloak", "migrate"}
+    assert set(managed["services"]["core"]["depends_on"]) == {"keycloak", "migrate", "coordination"}
     external_config = config | {"KEYCLOAK_MODE": "external", "OIDC_BACKCHANNEL": ""}
     setup.atomic_write(path, setup.env_text(external_config))
     external = json.loads(

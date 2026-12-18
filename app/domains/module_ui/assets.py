@@ -14,7 +14,7 @@ from app.domains.packages.schema import Manifest
 from app.domains.packages.storage import Storage
 
 from .custom import MIME, inventory
-from .frames import Frames
+from .frame_authority import FrameAuthority
 
 
 def asset(store: Storage, digest: str, manifest: Manifest, name: str) -> bytes:
@@ -55,17 +55,16 @@ async def serve(request: Request) -> Response | None:
         ):
             return denied
         _, prefix, grant, name = request.scope["path"].split("/", 3)
-        frames: Frames = state.frames
-        frame = next((x for x in frames.items.values() if x.grant == grant), None)
-        if prefix != "assets" or not frame or frame.reads >= 384:
+        frames: FrameAuthority = state.frames
+        if prefix != "assets" or len(grant) != 43:
             return denied
-        frame.reads += 1
+        key = await frames.asset(grant)
         async with state.asset_capacity:
-            manifest, _ = await frame.current(state)
+            frame, _, manifest, _ = await frames.current(state, key)
             data = await asyncio.to_thread(
                 asset, Storage(config.packages_storage_root), frame.digest, manifest, name
             )
-            frame.live()
+            await frames.current(state, key)
         base = f"{origin}/assets/{grant}/"
         policy = (
             f"default-src 'none'; sandbox allow-scripts; frame-ancestors {config.custom_web_origin}; "

@@ -24,15 +24,24 @@ Agent endpoints (`/api/v1/module-gateway/hosts/{id}/`):
 
 | Endpoint | Назначение |
 |---|---|
-| POST sessions | protocol=`module-gateway-poll-v1`, server nonce UUID, expiry ≤JWT/300s |
+| POST sessions | protocol=`module-gateway-poll-v1`, server nonce UUID, expiry ≤JWT/300s, optional `renew_session_id` |
 | POST poll | session UUID, строго возрастающий sequence, capacity 0–4, wait ≤2s |
 | POST claim | session + request UUID; разрешён один раз, свежая authorization |
 | POST result | correlation, exact installation/generations, JSON **или** safe error |
 
-Одна session/host, один concurrent poll, максимум 128 sessions. Новый session nonce
-инвалидирует старые pending requests с unknown outcome. JWT проверяется на каждом
-endpoint; identity status/revision и host status читаются из БД. Refresh credentials
-сериализован, session обновляется до expiry. Core restart требует новой session.
+Одна session на host, один активный poll, максимум 128 sessions. Начало новой
+сессии ограничивает прежние запросы старым UUID. Для принятой записи при потере
+связи исход остаётся неизвестным. Каждый endpoint проверяет JWT, текущую
+ревизию gateway identity и статус host.
+
+Gateway Agent 6D требует `supports_renewal: true` при открытии сессии. Плановое
+обновление получает свежий OIDC-токен и отправляет активный UUID в
+`renew_session_id`. Core продлевает срок той же сессии, сохраняя порядковый номер
+poll, очередь и принятые claim. Истёкшая или заменённая сессия не восстанавливается.
+При аварийном переподключении агент открывает новую сессию. Обновляйте Core до
+агента, чтобы сервер уже поддерживал этот контракт. Перезапуск Core сохраняет
+координацию при доступном Valkey. Перезапуск Valkey требует открытия новых сессий.
+
 Frames закрыты Pydantic; лишние URL/commands/paths, неверная версия, correlation,
 generation, duplicate/late result отвергаются. Raw ingress ограничен до JSON parsing,
 duplicate keys, NaN и слишком глубокие JSON отвергаются.

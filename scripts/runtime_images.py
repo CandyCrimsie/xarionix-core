@@ -6,6 +6,7 @@ import uuid
 
 from scripts import ci
 from scripts.compose_check import ROOT, docker
+from scripts.coordination_config import IMAGE as COORDINATION_IMAGE
 
 
 def check(*, scan: bool = True) -> None:
@@ -107,6 +108,8 @@ def check(*, scan: bool = True) -> None:
             ci.trivy(stateful, "trivy-stateful-runtime.json")
             ci.trivy(postgres, "trivy-postgresql-runtime.json")
             ci.trivy(database, "trivy-postgresql-policy.json")
+            docker(["pull", COORDINATION_IMAGE], timeout=300)
+            ci.trivy(COORDINATION_IMAGE, "trivy-coordination.json")
         print("Separate Deployment Agent and Hello image smoke gates passed (no registry push)")
     finally:
         try:

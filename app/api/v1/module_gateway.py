@@ -17,6 +17,7 @@ from app.domains.module_gateway.authorization import Verdict, authorize, gateway
 from app.domains.module_gateway.contracts import Correlation, Frame, Poll, Result, SessionOpen
 from app.domains.module_gateway.model import GatewayIdentity
 from app.domains.module_gateway.transport import Relay
+from app.domains.module_ui.frame_authority import FrameReference
 
 router = APIRouter(prefix="/api/v1", tags=["module-gateway"])
 Human = Annotated[dict[str, Any], Depends(verified_claims)]
@@ -107,13 +108,15 @@ async def operation(
     return await dispatch(request, verdict, body)
 
 
-async def dispatch(request: Request, verdict: Verdict, body: dict[str, Any]) -> dict[str, Any]:
+async def dispatch(
+    request: Request, verdict: Verdict, body: dict[str, Any], *, frame: FrameReference | None = None
+) -> dict[str, Any]:
     sessions = request.app.state.sessions
     company_id, operation_id = verdict.company_id, verdict.operation.id
-    status = 200
+    status, outcome = 200, "response_delivered"
     relay: Relay = request.app.state.gateway
     identifier = uuid4()
-    task = asyncio.create_task(relay.invoke(verdict, body, request_id=identifier))
+    task = asyncio.create_task(relay.invoke(verdict, body, request_id=identifier, frame=frame))
 
     async def disconnected() -> None:
         while not task.done():
@@ -128,9 +131,10 @@ async def dispatch(request: Request, verdict: Verdict, body: dict[str, Any]) -> 
     except HTTPException as error:
         status = error.status_code
         detail = dict(error.detail) if isinstance(error.detail, dict) else {"code": "gateway_request_failed"}
+        outcome = detail.get("outcome", "denied_or_unavailable")
         raise HTTPException(status, detail=detail | {"request_id": str(identifier)}) from None
     except asyncio.CancelledError:
-        status = 499
+        status, outcome = 499, "client_disconnected"
         task.cancel()
         raise
     finally:
@@ -148,6 +152,7 @@ async def dispatch(request: Request, verdict: Verdict, body: dict[str, Any]) -> 
                     details={
                         "operation_id": operation_id,
                         "status": status,
+                        "outcome": outcome,
                         "deployment_generation": verdict.deployment_generation,
                         "http_request_id": request.state.request_id,
                     },
@@ -160,12 +165,15 @@ async def session_open(
     host_id: UUID, payload: SessionOpen, request: Request, claims: Gateway
 ) -> dict[str, Any]:
     revision = await gateway_host(request.app.state.sessions, claims, host_id)
-    identifier = request.app.state.gateway.open(host_id, revision, float(claims["exp"]))
+    identifier = await request.app.state.gateway.open(
+        host_id, revision, float(claims["exp"]), renew=payload.renew_session_id
+    )
     return {
         "schema_version": 1,
         "session_id": identifier,
         "expires_in": min(300, int(claims["exp"] - time.time())),
         "protocol": payload.protocol,
+        "supports_renewal": True,
     }
 
 

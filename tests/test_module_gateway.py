@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from coordination_helpers import MemoryCoordinator
 from fastapi import HTTPException
 from package_helpers import manifest_data
 from pydantic import ValidationError
@@ -19,6 +20,7 @@ from app.domains.module_gateway.contracts import (
     json_bytes,
 )
 from app.domains.module_gateway.transport import Relay
+from app.domains.module_ui.frame_authority import FrameAuthority
 from app.domains.packages.archive import verify
 from app.domains.packages.codec import PackageError, canonical
 from app.domains.packages.schema import Manifest, TrustKey, TrustStore
@@ -130,7 +132,8 @@ def test_json_nesting_and_nonnumeric_versions():
 
 @pytest.fixture
 def relay(settings):
-    return Relay(settings, None)
+    store = MemoryCoordinator()
+    return Relay(settings, None, store, FrameAuthority(store))
 
 
 def response(frame, session, **changes):
@@ -147,7 +150,7 @@ def response(frame, session, **changes):
 
 
 async def offered(relay, verdict):
-    session = relay.open(verdict.host_id, 1, time.time() + 60)
+    session = await relay.open(verdict.host_id, 1, time.time() + 60)
     task = asyncio.create_task(relay.invoke(verdict, {"query": "hello"}))
     await asyncio.sleep(0)
     frames = await relay.poll(verdict.host_id, session, 1, 1)
@@ -168,8 +171,11 @@ async def test_operation_delivery_claim_result_and_no_database_transaction(relay
     await relay.claim(verdict.host_id, session, frame.context.request_id, 1)
     await relay.complete(verdict.host_id, response(frame, session), 1)
     result = await task
-    assert result["body"] == {"answer": 42} and len(calls) == 2
-    assert not relay.pending
+    assert result["body"] == {"answer": 42} and len(calls) == 3
+    assert not any(
+        r["state"] in {"queued", "offered", "claiming", "claimed", "completing"}
+        for r in relay.store.state["requests"].values()
+    )
     with pytest.raises(HTTPException, match="409"):
         await relay.complete(verdict.host_id, response(frame, session), 1)
 
@@ -184,7 +190,10 @@ async def test_revocation_before_claim_denies_dispatch(relay, verdict, monkeypat
         await relay.claim(verdict.host_id, session, frame.context.request_id, 1)
     with pytest.raises(HTTPException) as error:
         await task
-    assert error.value.status_code == 403 and not relay.pending
+    assert error.value.status_code == 403 and not any(
+        r["state"] in {"queued", "offered", "claiming", "claimed", "completing"}
+        for r in relay.store.state["requests"].values()
+    )
 
 
 async def test_duplicate_claim_cannot_execute_twice(relay, verdict, monkeypatch):
@@ -199,16 +208,22 @@ async def test_duplicate_claim_cannot_execute_twice(relay, verdict, monkeypatch)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert not relay.pending
+    assert not any(
+        r["state"] in {"queued", "offered", "claiming", "claimed", "completing"}
+        for r in relay.store.state["requests"].values()
+    )
 
 
 async def test_session_replacement_never_replays_write(relay, verdict):
     session, task, frame = await offered(relay, verdict)
-    new = relay.open(verdict.host_id, 1, time.time() + 60)
+    new = await relay.open(verdict.host_id, 1, time.time() + 60)
     assert new != session
     with pytest.raises(HTTPException) as error:
         await task
-    assert error.value.detail["code"] == "gateway_session_lost" and not relay.pending
+    assert error.value.detail["code"] == "gateway_session_lost" and not any(
+        r["state"] in {"queued", "offered", "claiming", "claimed", "completing"}
+        for r in relay.store.state["requests"].values()
+    )
 
 
 async def test_wrong_host_revision_session_and_correlation_are_denied(relay, verdict):
@@ -220,7 +235,9 @@ async def test_wrong_host_revision_session_and_correlation_are_denied(relay, ver
         (verdict.host_id, session, 1, uuid4()),
     ]:
         with pytest.raises(HTTPException):
-            relay.correlation(host, sid, rid, revision)
+            await relay.store.transact(
+                lambda tx, h=host, s=sid, r=rid, v=revision: relay.correlation(tx, h, s, r, v)
+            )
     with pytest.raises(HTTPException):
         await relay.poll(verdict.host_id, session, 1, 1)
     task.cancel()

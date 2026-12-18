@@ -675,6 +675,36 @@ print(json.dumps({'denied':denied,'allowed_health':c.getresponse().status==200})
             reads = list(pool.map(lambda _: operation("alice", a), range(2)))
         concurrent_seconds = time.monotonic() - started
         assert all(r.status_code == 200 for r in reads), [r.status_code for r in reads]
+        load_summary = []
+        # Requests use a single verified token from the disposable Keycloak realm.
+        # This leaves the Gateway, rather than serialized token setup, under load.
+        from threading import Barrier
+
+        bearer = managed.token(stack, "integration-alice")
+        route = f"/api/v1/companies/{a}/modules/{module}/operations/items-read"
+        with httpx.Client(base_url=stack["config"]["PUBLIC_URL"], timeout=20, trust_env=False) as client:
+            for concurrency in (4, 8, 16):
+                ready = Barrier(concurrency, timeout=5)
+
+                def load_call(_, barrier=ready):
+                    barrier.wait()
+                    return client.post(route, json={}, headers={"Authorization": "Bearer " + bearer})
+
+                with ThreadPoolExecutor(max_workers=concurrency) as pool:
+                    batch = list(pool.map(load_call, range(concurrency)))
+                codes = [item.status_code for item in batch]
+                assert 200 in codes
+                assert set(codes) <= {200, 429}, codes
+                assert any(code == 429 for code in codes)
+                assert all(
+                    item.json()["body"]["company_id"] == a
+                    if item.status_code == 200
+                    else item.json()["detail"]["code"] == "gateway_capacity_exceeded"
+                    for item in batch
+                )
+                load_summary.append(
+                    {"clients": concurrency, "completed": codes.count(200), "rejected": codes.count(429)}
+                )
         memory_after = core_memory()
         peer = await deploy_isolated_peer(actors, installer, bundle, host, tmp_path / "peer")
         probe = """import os,json,http.client
@@ -764,6 +794,7 @@ print(json.dumps({'namespace':os.readlink('/proc/self/ns/net'),'reply':json.load
                     "revoke_during_dispatch_seconds": revoke_seconds,
                     "isolation": isolation,
                     "two_concurrent_reads_seconds": concurrent_seconds,
+                    "capacity_load": load_summary,
                     "core_memory_before": memory_before,
                     "core_memory_after": memory_after,
                     "separate_module_namespaces": True,

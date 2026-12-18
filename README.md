@@ -1,5 +1,8 @@
 # Xarionix Core
 
+Sprint 6D использует [выделенную временную координацию](docs/sprint-6d-adr.md)
+для Gateway и Custom UI. Состояние приёмки описано в [отчёте](docs/sprint-6d-validation.md).
+
 В Sprint 6C.2 добавлен запуск подписанных страниц модулей на отдельном сайте.
 Начните с [контракта](docs/module-custom-ui-contract.md), затем проверьте
 [выдачу файлов](docs/module-custom-ui-assets.md), [права сессии](docs/module-custom-ui-sessions.md)
@@ -26,7 +29,7 @@ Agent и opt-in [private IPC profile](docs/module-runtime-private-network.md), �
 network=none. [Разработка Hello Business](docs/module-gateway-development.md),
 [security](docs/module-gateway-security.md), [recovery](docs/module-gateway-recovery.md),
 [фактические проверки и ограничения](docs/sprint-6a-validation.md).
-Relay V1 требует одного Core worker. Описание ниже фиксирует контекст Sprint 6A;
+Relay V1 в Sprint 6A требовал одного Core worker. Описание ниже фиксирует контекст Sprint 6A;
 SQLite SDK/storage добавлены в 6B, полноценный Secret Manager и module PostgreSQL отложены.
 
 Sprint 4D добавляет [изолированный OCI runtime](docs/module-runtime.md), отдельный
@@ -123,7 +126,7 @@ python3 -m scripts.setup validate --env-file deployment.env --language ru
 | Endpoint | Доступ | Назначение |
 |---|---|---|
 | `GET /health/live` | Публичный | Процесс работает |
-| `GET /health/ready` | Публичный | DB, миграция и пригодные OIDC-ключи доступны; иначе 503 |
+| `GET /health/ready` | Публичный | DB, миграция, пригодные OIDC-ключи и coordination доступны; иначе 503 |
 | `GET /api/v1/me` | Bearer JWT | Внутренний UUID, проверенные issuer и subject |
 | `PATCH /api/v1/me`, `/api/v1/companies`, `/api/v1/company-requests` | Явно допущенный human | Профиль, создание и заявки по глобальной политике |
 | `/api/v1/companies/{id}/members`, `/employees`, `/invitations` | Активное company membership + действие | Company-scoped бизнес-операции |

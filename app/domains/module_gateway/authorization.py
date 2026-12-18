@@ -1,7 +1,6 @@
 """Short authorization snapshots. No connection/transaction survives remote execution."""
 
 import time
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -41,7 +40,6 @@ class Verdict:
     operation: Operation
     claims: dict[str, Any] = field(repr=False, compare=False)
     ui: UIOperation | None = field(default=None, repr=False)
-    guard: Callable[[], Awaitable[None]] | None = field(default=None, repr=False, compare=False)
 
 
 async def authorize(

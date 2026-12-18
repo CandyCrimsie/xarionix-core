@@ -116,6 +116,17 @@ def configurations() -> Iterator[list[Configuration]]:
             "BROWSER_ORIGIN": "https://console.example.test",
             **{key: secrets.token_hex(32) for key in setup.SECRETS},
         }
+        from scripts.coordination_config import configuration
+
+        setup.atomic_write(
+            generated / "valkey.conf",
+            configuration(
+                config["COORDINATION_NAMESPACE"],
+                config["COORDINATION_PASSWORD"],
+                config["COORDINATION_HEALTH_PASSWORD"],
+            ),
+            0o644,
+        )
         certificates(generated / "tls", int(config["NGINX_UID"]))
         for name in ("xarionix-realm.json", "dev-realm.json"):
             setup.atomic_write(

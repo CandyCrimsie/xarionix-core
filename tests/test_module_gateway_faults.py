@@ -108,7 +108,10 @@ async def test_timeout_cleans_pending_and_rejects_late_response(relay, verdict):
     session, task, frame = await offered(relay, verdict)
     with pytest.raises(HTTPException) as error:
         await task
-    assert error.value.status_code == 504 and not relay.pending
+    assert error.value.status_code == 504 and not any(
+        r["state"] in {"queued", "offered", "claiming", "claimed", "completing"}
+        for r in relay.store.state.get("requests", {}).values()
+    )
     with pytest.raises(HTTPException):
         await relay.complete(verdict.host_id, response(frame, session), 1)
 
@@ -145,13 +148,16 @@ async def test_result_cannot_change_installation_or_generation(relay, verdict, m
 
 async def test_expired_session_and_shutdown_cannot_redispatch(relay, verdict):
     session, task, frame = await offered(relay, verdict)
-    relay.sessions[verdict.host_id].expires = time.time() - 1
+    relay.store.state["sessions"][str(verdict.host_id)]["until"] = time.time() - 1
     with pytest.raises(HTTPException):
         await relay.claim(verdict.host_id, session, frame.context.request_id, 1)
-    relay.close()
+    await relay.close()
     with pytest.raises(HTTPException) as error:
         await task
-    assert error.value.detail["code"] == "gateway_shutdown" and not relay.pending
+    assert error.value.detail["code"] == "gateway_shutdown" and not any(
+        r["state"] in {"queued", "offered", "claiming", "claimed", "completing"}
+        for r in relay.store.state.get("requests", {}).values()
+    )
 
 
 async def test_revocation_after_execution_also_denies_response(relay, verdict, monkeypatch):
@@ -185,7 +191,7 @@ async def test_oversized_response_terminates_request_with_safe_code(relay, verdi
         await relay.complete(verdict.host_id, result, 1)
     with pytest.raises(HTTPException) as error:
         await task
-    assert error.value.detail == {"code": "gateway_response_limit"}
+    assert error.value.detail == {"code": "gateway_response_limit", "outcome": "unknown"}
 
 
 @pytest.mark.parametrize(
@@ -272,10 +278,13 @@ async def test_ingress_backpressure_does_not_queue_another_body():
 
 async def test_operator_can_reduce_json_depth_without_raising_hard_cap(relay, verdict):
     relay.config.gateway_json_depth = 1
-    relay.open(verdict.host_id, 1, time.time() + 60)
+    await relay.open(verdict.host_id, 1, time.time() + 60)
     with pytest.raises(HTTPException) as error:
         await relay.invoke(verdict, {"nested": {"value": 1}})
-    assert error.value.status_code == 413 and not relay.pending
+    assert error.value.status_code == 413 and not any(
+        r["state"] in {"queued", "offered", "claiming", "claimed", "completing"}
+        for r in relay.store.state.get("requests", {}).values()
+    )
 
 
 async def test_operation_id_policy_is_enforced_before_database(settings):
@@ -289,22 +298,32 @@ async def test_operation_id_policy_is_enforced_before_database(settings):
 
 @pytest.mark.parametrize("after_claim", [False, True])
 async def test_closed_ui_frame_blocks_claim_or_late_result(relay, verdict, monkeypatch, after_claim):
-    from dataclasses import replace
+    from app.domains.module_ui.frame_authority import FrameReference
 
-    closed = False
-
-    async def current():
-        if closed:
-            raise HTTPException(403, {"code": "frame_expired"})
+    reference = FrameReference(key="a" * 64, lease="b" * 32)
+    relay.store.state["frames"] = {
+        reference.key: {
+            "until": time.time() + 60,
+            "busy_until": time.time() + 60,
+            "lease": reference.lease,
+        }
+    }
 
     async def allow(*args):
         return verdict
 
+    # Catalog itself is covered against PostgreSQL; here only the shared close race is isolated.
+    async def frame_current(*args):
+        return None
+
+    monkeypatch.setattr(relay.frames, "current", frame_current)
     monkeypatch.setattr("app.domains.module_gateway.transport.authorize", allow)
-    session, task, frame = await offered(relay, replace(verdict, guard=current))
+    session = await relay.open(verdict.host_id, 1, time.time() + 60)
+    task = asyncio.create_task(relay.invoke(verdict, {}, frame=reference))
+    frame = (await relay.poll(verdict.host_id, session, 1, 1))[0]
     if after_claim:
         await relay.claim(verdict.host_id, session, frame.context.request_id, 1)
-    closed = True
+    relay.store.state["frames"].clear()
     with pytest.raises(HTTPException) as rejection:
         if after_claim:
             await relay.complete(verdict.host_id, response(frame, session), 1)
@@ -313,4 +332,5 @@ async def test_closed_ui_frame_blocks_claim_or_late_result(relay, verdict, monke
     assert rejection.value.status_code == 403
     with pytest.raises(HTTPException) as error:
         await task
-    assert error.value.status_code == 403 and not relay.pending
+    assert error.value.status_code == 403
+    assert not any(r["state"] in {"queued", "claimed"} for r in relay.store.state["requests"].values())

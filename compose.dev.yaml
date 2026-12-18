@@ -14,6 +14,11 @@ x-app: &app
     XARIONIX_MODULES_AUDIENCE: ${XARIONIX_MODULES_AUDIENCE:-xarionix-core-modules}
     XARIONIX_DEPLOYMENT_AUDIENCE: ${XARIONIX_DEPLOYMENT_AUDIENCE:-xarionix-core-deployment}
     XARIONIX_GATEWAY_AUDIENCE: ${XARIONIX_GATEWAY_AUDIENCE:-xarionix-core-gateway}
+    XARIONIX_CORE_WORKERS: ${XARIONIX_CORE_WORKERS:-1}
+    XARIONIX_DB_CONNECTION_BUDGET: ${XARIONIX_DB_CONNECTION_BUDGET:-20}
+    XARIONIX_COORDINATION_HOST: coordination
+    XARIONIX_COORDINATION_NAMESPACE: ${XARIONIX_COORDINATION_NAMESPACE:-xarionix-core}
+    XARIONIX_COORDINATION_PASSWORD: ${XARIONIX_COORDINATION_PASSWORD:?}
     XARIONIX_GATEWAY_REQUEST_BYTES: ${XARIONIX_GATEWAY_REQUEST_BYTES:-65536}
     XARIONIX_GATEWAY_RESPONSE_BYTES: ${XARIONIX_GATEWAY_RESPONSE_BYTES:-1048576}
     XARIONIX_GATEWAY_JSON_DEPTH: ${XARIONIX_GATEWAY_JSON_DEPTH:-16}
@@ -51,6 +56,33 @@ x-app: &app
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
 services:
+  coordination:
+    image: valkey/valkey:9.2.2-alpine3.25@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
+    user: "10001:10001"
+    command: [valkey-server, /etc/xarionix/valkey.conf]
+    environment:
+      VALKEYCLI_AUTH: ${XARIONIX_COORDINATION_HEALTH_PASSWORD:?}
+    volumes:
+      - type: bind
+        source: ./deploy/generated/valkey.conf
+        target: /etc/xarionix/valkey.conf
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [coordination]
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=16m"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    ulimits: {core: 0}
+    mem_limit: 192m
+    memswap_limit: 192m
+    pids_limit: 32
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, valkey-cli, -e, --user, health, ping]
+      interval: 5s
+      timeout: 2s
+      retries: 20
   postgres:
     image: ${XARIONIX_POSTGRES_IMAGE:-postgres:18.6-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5}
     environment:
@@ -81,11 +113,14 @@ services:
       <<: *environment
       XARIONIX_DB_USER: ${XARIONIX_MIGRATION_DB_USER:-core_app}
       XARIONIX_DB_PASSWORD: ${XARIONIX_MIGRATION_DB_PASSWORD:-${XARIONIX_DB_PASSWORD}}
+      XARIONIX_COORDINATION_PASSWORD: ""
+    networks: [default]
     command: [alembic, upgrade, head]
     depends_on:
       postgres: {condition: service_healthy}
   core:
     <<: *app
+    networks: [default, coordination]
     build: .
     volumes:
       - type: volume
@@ -93,6 +128,7 @@ services:
         target: /var/lib/xarionix/packages
     ports: ["127.0.0.1:8000:8000"]
     depends_on:
+      coordination: {condition: service_healthy}
       migrate: {condition: service_completed_successfully}
       keycloak: {condition: service_healthy}
     restart: unless-stopped
@@ -163,3 +199,7 @@ volumes:
   dev_core_database:
   dev_keycloak_database:
   dev_packages:
+networks:
+  default:
+  coordination:
+    internal: true

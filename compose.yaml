@@ -12,6 +12,11 @@ x-core: &core
     XARIONIX_MODULES_AUDIENCE: ${XARIONIX_MODULES_AUDIENCE:-xarionix-core-modules}
     XARIONIX_DEPLOYMENT_AUDIENCE: ${XARIONIX_DEPLOYMENT_AUDIENCE:-xarionix-core-deployment}
     XARIONIX_GATEWAY_AUDIENCE: ${XARIONIX_GATEWAY_AUDIENCE:-xarionix-core-gateway}
+    XARIONIX_CORE_WORKERS: ${XARIONIX_CORE_WORKERS:-1}
+    XARIONIX_DB_CONNECTION_BUDGET: ${XARIONIX_DB_CONNECTION_BUDGET:-20}
+    XARIONIX_COORDINATION_HOST: coordination
+    XARIONIX_COORDINATION_NAMESPACE: ${XARIONIX_COORDINATION_NAMESPACE:-xarionix-core}
+    XARIONIX_COORDINATION_PASSWORD: ${XARIONIX_COORDINATION_PASSWORD:?}
     XARIONIX_GATEWAY_REQUEST_BYTES: ${XARIONIX_GATEWAY_REQUEST_BYTES:-65536}
     XARIONIX_GATEWAY_RESPONSE_BYTES: ${XARIONIX_GATEWAY_RESPONSE_BYTES:-1048576}
     XARIONIX_GATEWAY_JSON_DEPTH: ${XARIONIX_GATEWAY_JSON_DEPTH:-16}
@@ -51,9 +56,36 @@ x-core: &core
     - "/tmp:rw,noexec,nosuid,nodev,size=64m"
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
-  networks: [edge, core_db]
+  networks: [edge, core_db, coordination]
 
 services:
+  coordination:
+    image: valkey/valkey:9.2.2-alpine3.25@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
+    user: "10001:10001"
+    command: [valkey-server, /etc/xarionix/valkey.conf]
+    environment:
+      VALKEYCLI_AUTH: ${XARIONIX_COORDINATION_HEALTH_PASSWORD:?}
+    volumes:
+      - type: bind
+        source: ./deploy/generated/valkey.conf
+        target: /etc/xarionix/valkey.conf
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [coordination]
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=16m"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    ulimits: {core: 0}
+    mem_limit: 192m
+    memswap_limit: 192m
+    pids_limit: 32
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, valkey-cli, -e, --user, health, ping]
+      interval: 5s
+      timeout: 2s
+      retries: 20
   postgres:
     image: ${XARIONIX_POSTGRES_IMAGE:-postgres:18.6-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5}
     environment:
@@ -86,6 +118,8 @@ services:
       <<: *core-env
       XARIONIX_DB_USER: ${XARIONIX_MIGRATION_DB_USER:-core_app}
       XARIONIX_DB_PASSWORD: ${XARIONIX_MIGRATION_DB_PASSWORD:-${XARIONIX_DB_PASSWORD}}
+      XARIONIX_COORDINATION_PASSWORD: ""
+    networks: [core_db]
     command: [alembic, upgrade, head]
     restart: "no"
     depends_on:
@@ -99,6 +133,7 @@ services:
         target: /var/lib/xarionix/packages
     restart: unless-stopped
     depends_on:
+      coordination: {condition: service_healthy}
       migrate: {condition: service_completed_successfully}
     healthcheck:
       test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=12)"]
@@ -144,4 +179,6 @@ volumes:
 networks:
   edge:
   core_db:
+    internal: true
+  coordination:
     internal: true

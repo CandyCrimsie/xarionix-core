@@ -55,6 +55,12 @@ async def api(provider, monkeypatch):
     async with httpx.AsyncClient(transport=httpx.MockTransport(provider.handle)) as oidc_client:
         app.state.oidc = OIDCVerifier(provider.settings, oidc_client)
         app.state.engine = object()
+        from types import SimpleNamespace
+
+        async def coordination_ready():
+            return True
+
+        app.state.coordination = SimpleNamespace(ready=coordination_ready)
         app.state.sessions = session
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="https://core.example.test"

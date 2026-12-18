@@ -134,6 +134,7 @@ class Dispatch(Frame):
 
 class SessionOpen(Frame):
     protocol: Literal["module-gateway-poll-v1"]
+    renew_session_id: UUID | None = None
 
 
 class Poll(Frame):

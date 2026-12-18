@@ -2,16 +2,18 @@ import time
 from uuid import uuid4
 
 import pytest
+from coordination_helpers import MemoryCoordinator
 from fastapi import HTTPException
 
 from app.domains.module_ui.custom import CustomPage
-from app.domains.module_ui.frames import Frame, Frames, checked
+from app.domains.module_ui.frame_authority import FrameAuthority, FrameDescriptor, opaque_hash
+from app.domains.module_ui.frames import checked
 
 
 @pytest.fixture
-def frame():
+def page():
     title = {"ru": "Журнал", "en": "Journal"}
-    page = CustomPage.model_validate(
+    return CustomPage.model_validate(
         {
             "id": "journal",
             "permission": "demo.items.read",
@@ -22,62 +24,75 @@ def frame():
             ],
         }
     )
-    return Frame(
-        uuid4(),
-        {"iss": "issuer", "sub": "user", "sid": "browser"},
-        uuid4(),
-        "demo",
-        page,
-        "a" * 64,
-        "b" * 64,
-        time.time() + 300,
+
+
+@pytest.fixture
+def frame(page):
+    return FrameDescriptor(
+        actor=uuid4(),
+        issuer="issuer",
+        subject="user",
+        sid="browser",
+        company=uuid4(),
+        module="demo",
+        page=page.id,
+        revision="a" * 64,
+        digest="b" * 64,
+        expires=time.time() + 300,
     )
 
 
 @pytest.mark.parametrize("key", ["iss", "sub", "sid"])
-def test_frame_binding(frame, key):
-    frames = Frames()
-    frames.open(frame)
-    for company, claims in ((uuid4(), frame.claims), (frame.company, frame.claims | {key: "other"})):
+async def test_frame_binding(frame, key):
+    frames = FrameAuthority(MemoryCoordinator())
+    handle, _ = await frames.open(frame)
+    for company, claims in ((uuid4(), frame.claims()), (frame.company, frame.claims() | {key: "other"})):
         with pytest.raises(HTTPException, match="frame_scope"):
-            frames.acquire(frame.key, company, claims)
-    assert frames.acquire(frame.key, frame.company, frame.claims) is frame
+            await frames.acquire(handle, company, claims)
+    ref = await frames.acquire(handle, frame.company, frame.claims())
+    assert (await frames.check(ref.key, ref.lease)).actor == frame.actor
     with pytest.raises(HTTPException, match="frame_busy"):
-        frames.acquire(frame.key, frame.company, frame.claims)
-    frame.closed = True
+        await frames.acquire(handle, frame.company, frame.claims())
+    await frames.close(handle, frame.company, frame.claims())
     with pytest.raises(HTTPException, match="frame_expired"):
-        frame.live()
+        await frames.check(ref.key, ref.lease)
 
 
-def test_confirmation_binding(frame):
-    create = "items-create"
-    payload = {"name": "first"}
+async def test_confirmation_binding(frame, page):
+    frames = FrameAuthority(MemoryCoordinator())
+    handle, _ = await frames.open(frame)
+    ref = await frames.acquire(handle, frame.company, frame.claims())
+    create, payload = "items-create", {"name": "first"}
     with pytest.raises(HTTPException, match="frame_operation_denied|frame_request_denied"):
-        frame.ticket("hidden", "x", {}, False, None)
+        await frames.ticket(ref, page, "hidden", "x", {}, False, None)
     with pytest.raises(HTTPException, match="frame_confirmation_required"):
-        frame.ticket(create, "a", payload, False, None)
-    proof = frame.ticket(create, "a", payload, True, None)
+        await frames.ticket(ref, page, create, "a", payload, False, None)
+    proof = await frames.ticket(ref, page, create, "a", payload, True, None)
     assert proof
+    assert proof not in str(frames.store.state)
     for data in ({"name": "second"}, payload):
         with pytest.raises(HTTPException, match="frame_confirmation_required"):
-            frame.ticket(create, "a", data, False, proof)
-    proof = frame.ticket(create, "a", payload, True, None)
-    assert frame.ticket(create, "a", payload, False, proof) is None
+            await frames.ticket(ref, page, create, "a", data, False, proof)
+    proof = await frames.ticket(ref, page, create, "a", payload, True, None)
+    assert await frames.ticket(ref, page, create, "a", payload, False, proof) is None
     with pytest.raises(HTTPException, match="frame_request_denied"):
-        frame.ticket(create, "a", payload, False, proof)
-    assert frame.ticket("items-read", "b", {}, False, None) is None
+        await frames.ticket(ref, page, create, "a", payload, False, proof)
+    assert await frames.ticket(ref, page, "items-read", "b", {}, False, None) is None
 
 
-def test_frame_limits(frame):
-    frames = Frames()
-    frames.open(frame)
+async def test_frame_limits(frame):
+    store = MemoryCoordinator()
+    frames, other_worker = FrameAuthority(store), FrameAuthority(store)
+    handle, _ = await frames.open(frame)
+    assert handle not in str(store.state)
     for _ in range(60):
-        frames.acquire(frame.key, frame.company, frame.claims).busy = False
+        ref = await other_worker.acquire(handle, frame.company, frame.claims())
+        await frames.release(ref)
     with pytest.raises(HTTPException, match="frame_busy"):
-        frames.acquire(frame.key, frame.company, frame.claims)
-    frame.expires = 0
+        await frames.acquire(handle, frame.company, frame.claims())
+    store.offset += 301
     with pytest.raises(HTTPException, match="frame_expired"):
-        frame.ticket("items-read", "b", {}, False, None)
+        await frames.check(opaque_hash(handle))
 
 
 def test_closed_schema():
@@ -103,7 +118,9 @@ def test_origin_rejects_host_paths_and_http(settings, asset):
         )
 
 
-async def test_asset_host_never_routes_api_or_uses_authorization(frame, settings, tmp_path, monkeypatch):
+async def test_asset_host_never_routes_api_or_uses_authorization(
+    frame, page, settings, tmp_path, monkeypatch
+):
     import asyncio
     from types import SimpleNamespace
 
@@ -121,17 +138,17 @@ async def test_asset_host_never_routes_api_or_uses_authorization(frame, settings
             }
         )
     )
-    frames = Frames()
-    frames.open(frame)
+    frames = FrameAuthority(MemoryCoordinator())
+    handle, grant = await frames.open(frame)
     state = SimpleNamespace(settings=config, frames=frames, asset_capacity=asyncio.Semaphore(2))
 
-    async def current(self, state):
-        self.live()
-        return None, {}
+    async def current(self, state, key, lease=None):
+        descriptor = await self.check(key, lease)
+        return descriptor, page, None, {}
 
-    monkeypatch.setattr(Frame, "current", current)
+    monkeypatch.setattr(FrameAuthority, "current", current)
     monkeypatch.setattr(assets, "asset", lambda *args: b"test")
-    path = f"/assets/{frame.grant}/main.js"
+    path = f"/assets/{grant}/main.js"
 
     async def call(url=path, method="GET", host=b"assets.test", headers=(), query=b""):
         return await assets.serve(
@@ -170,7 +187,7 @@ async def test_asset_host_never_routes_api_or_uses_authorization(frame, settings
             and "sandbox allow-scripts;" in policy
             and "frame-ancestors https://host.test;" in policy
         )
-    frame.closed = True
+    await frames.close(handle, frame.company, frame.claims())
     assert (await call()).status_code == 404
 
 

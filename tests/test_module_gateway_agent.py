@@ -174,3 +174,83 @@ def test_claim_rejection_does_not_call_module_or_retry(frame, monkeypatch):
         assert calls == ["/claim"]
     finally:
         agent.close()
+
+
+def test_business_recomputes_deadline_after_runtime_inspection(engine, delivery, frame, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    adapter, _ = engine
+    adapter.apply(delivery, lambda: None)
+    elapsed = [0.0]
+    previous = adapter.inspect
+
+    def inspect(identifier):
+        info = previous(identifier)
+        elapsed[0] += 20
+        return info
+
+    monkeypatch.setattr(adapter, "inspect", inspect)
+    monkeypatch.setattr("scripts.deployment_agent.engine.time.monotonic", lambda: elapsed[0])
+    frame = frame.model_copy(
+        update={
+            "context": frame.context.model_copy(update={"deadline": datetime.now(UTC) + timedelta(seconds=5)})
+        }
+    )
+    with pytest.raises(EngineFailure, match="module_timeout"):
+        adapter.business(delivery, frame)
+
+
+def test_planned_renewal_keeps_active_claim_and_poll_sequence():
+    import time
+    from concurrent.futures import Future
+
+    identifier = uuid4()
+    calls = []
+
+    class Protocol:
+        def open_session(self, renew):
+            assert renew == identifier
+            return {
+                "schema_version": 1,
+                "session_id": str(identifier),
+                "expires_in": 300,
+                "protocol": "module-gateway-poll-v1",
+                "supports_renewal": True,
+            }
+
+        def request(self, path, payload):
+            calls.append((path, payload))
+            return {"schema_version": 1, "requests": []}
+
+    agent = GatewayAgent(Protocol(), object())
+    remaining = Future()
+    agent.work.add(remaining)
+    agent.session = identifier
+    agent.sequence = 7
+    agent.session_until = time.monotonic() - 0.1
+    try:
+        agent.cycle()
+        assert calls == [("/poll", {"session_id": str(identifier), "sequence": 8, "capacity": 3})]
+    finally:
+        remaining.set_result(None)
+        agent.close()
+
+
+def test_gateway_opens_a_new_lease_with_fresh_oidc_token(monkeypatch):
+    from types import SimpleNamespace
+
+    from scripts.deployment_agent.protocol import Protocol
+    from scripts.gateway_agent import GatewayProtocol
+
+    protocol = GatewayProtocol(SimpleNamespace(), object())
+    protocol.expires = float("inf")
+    protocol.access = "still-valid-short-lived-test-token"
+
+    def request(self, path, payload):
+        assert self.expires == 0
+        assert path == "/sessions"
+        assert payload["protocol"] == "module-gateway-poll-v1"
+        return {"session_id": str(uuid4()), "expires_in": 300}
+
+    monkeypatch.setattr(Protocol, "request", request)
+    assert protocol.open_session()["expires_in"] == 300

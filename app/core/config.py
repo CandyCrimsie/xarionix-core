@@ -53,6 +53,13 @@ class Settings(BaseSettings):
     gateway_per_host: int = Field(default=8, ge=1, le=8)
     gateway_per_installation: int = Field(default=2, ge=1, le=4)
     gateway_per_user: int = Field(default=4, ge=1, le=8)
+    core_workers: int = Field(default=1, ge=1, le=4)
+    db_connection_budget: int = Field(default=20, ge=4, le=60)
+    coordination_host: str = Field(default="coordination", pattern=r"^[A-Za-z0-9.-]{1,253}$")
+    coordination_port: int = Field(default=6379, ge=1, le=65535)
+    coordination_username: str = Field(default="core", pattern=r"^[a-z][a-z0-9-]{0,31}$")
+    coordination_password: SecretStr = Field(default=SecretStr(""), repr=False)
+    coordination_namespace: str = Field(default="xarionix-core", pattern=r"^[a-z0-9-]{8,64}$")
     modules_audience: str = Field(
         default="xarionix-core-modules", min_length=1, max_length=120, pattern=r"^[A-Za-z0-9._:-]+$"
     )
@@ -92,6 +99,13 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def secure_configuration(self) -> "Settings":
         development = self.environment == "development"
+        if self.db_connection_budget < self.core_workers * 2:
+            raise ValueError("Database budget must allow at least two connections per Core worker")
+        if (
+            self.coordination_password.get_secret_value()
+            and len(self.coordination_password.get_secret_value()) < 32
+        ):
+            raise ValueError("Coordination credential must be generated, at least 32 characters")
         if not self.packages_storage_root.is_absolute() or ".." in self.packages_storage_root.parts:
             raise ValueError("Package storage must be an absolute operator-configured path")
         if (
